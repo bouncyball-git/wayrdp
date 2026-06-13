@@ -1,28 +1,22 @@
+#include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/peer.h>
+#include <freerdp/server/rdpgfx.h>
 #include <freerdp/settings.h>
 
 #include <winpr/synch.h>
 #include <winpr/thread.h>
 #include <winpr/wtsapi.h>
 
+#include "gfx.h"
 #include "log.h"
 #include "peer.h"
 
 /* Poll cadence for the peer event loop so a stop request is noticed promptly. */
 #define WAYRDP_PEER_POLL_MS 200
-
-/* Minimal per-peer context. Grows with the GFX surface / capture state in later
- * phases; for now it just owns the virtual channel manager (needed for RDPGFX in
- * Phase 2). */
-typedef struct
-{
-	rdpContext _p;
-	HANDLE     vcm;
-} wayrdp_peer_context;
 
 static BOOL peer_context_new(freerdp_peer* client, rdpContext* ctx)
 {
@@ -44,6 +38,7 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 	(void)client;
 	if (!c)
 		return;
+	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
 		WTSCloseServer(c->vcm);
 	c->vcm = NULL;
@@ -63,7 +58,8 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),
 	          freerdp_settings_get_uint32(settings, FreeRDP_ColorDepth));
-	return TRUE;
+
+	return wayrdp_gfx_init((wayrdp_peer_context*)client->context);
 }
 
 static BOOL peer_activate(freerdp_peer* client)
@@ -105,6 +101,17 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 		wlog_error("peer: failed to apply security settings");
 		return FALSE;
 	}
+
+	/* RDPGFX pipeline (surface commands + frame markers). RDPGFX rides on
+	 * drdynvc, so dynamic-channel support must be advertised. */
+	if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_SurfaceFrameMarkerEnabled, TRUE))
+	{
+		wlog_error("peer: failed to enable graphics pipeline");
+		return FALSE;
+	}
 	return TRUE;
 }
 
@@ -143,13 +150,15 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 	while (!*params->stop)
 	{
 		HANDLE handles[32];
-		DWORD  count = client->GetEventHandles(client, handles, ARRAYSIZE(handles) - 1);
+		DWORD  count = client->GetEventHandles(client, handles, ARRAYSIZE(handles) - 2);
 		if (count == 0)
 		{
 			wlog_error("peer: GetEventHandles failed");
 			break;
 		}
 		handles[count++] = WTSVirtualChannelManagerGetEventHandle(ctx->vcm);
+		if (ctx->gfx_opened)
+			handles[count++] = rdpgfx_server_get_event_handle(ctx->gfx);
 
 		DWORD status = WaitForMultipleObjects(count, handles, FALSE, WAYRDP_PEER_POLL_MS);
 		if (status == WAIT_FAILED)
@@ -162,8 +171,38 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 
 		if (!client->CheckFileDescriptor(client))
 			break;
-		if (!WTSVirtualChannelManagerCheckFileDescriptor(ctx->vcm))
+
+		/* Pump the VCM. Defer the drdynvc auto-open (which sends the caps request)
+		 * until the channel is actually joined and the peer is activated. Opening
+		 * earlier latches the state at INITIALIZED with no request ever sent, so
+		 * drdynvc never advances to READY and GFX never comes up. */
+		const BOOL drdynvc_joined =
+		    client->activated &&
+		    WTSVirtualChannelManagerIsChannelJoined(ctx->vcm, DRDYNVC_SVC_CHANNEL_NAME);
+		if (!WTSVirtualChannelManagerCheckFileDescriptorEx(ctx->vcm, drdynvc_joined))
 			break;
+
+		/* Open the GFX dynamic channel once drdynvc reaches READY. */
+		if (drdynvc_joined)
+		{
+			if (!wayrdp_gfx_open(ctx))
+				break;
+		}
+
+		/* Drain inbound GFX PDUs (CapsAdvertise, FrameAcknowledge, ...) only when the
+		 * channel signals data — handle_messages returns ERROR_NO_DATA otherwise. */
+		if (ctx->gfx_opened)
+		{
+			HANDLE gfxevent = rdpgfx_server_get_event_handle(ctx->gfx);
+			if (gfxevent && WaitForSingleObject(gfxevent, 0) == WAIT_OBJECT_0)
+			{
+				if (rdpgfx_server_handle_messages(ctx->gfx) != CHANNEL_RC_OK)
+				{
+					wlog_error("peer: GFX message handling failed");
+					break;
+				}
+			}
+		}
 	}
 
 	wlog_info("peer: disconnecting");

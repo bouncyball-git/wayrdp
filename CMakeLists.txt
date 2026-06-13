@@ -37,6 +37,7 @@ add_executable(wayrdp
 	src/main.c
 	src/server.c
 	src/peer.c
+	src/gfx.c
 	src/capture/capture.c
 	src/input/input.c
 	src/encode/encoder.c
