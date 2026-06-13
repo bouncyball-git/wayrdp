@@ -20,25 +20,29 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 
-# Not REQUIRED yet: Phase 0 stubs must build before the libs are wired in.
-# As each subsystem is implemented, link the matching imported targets and
-# promote these to REQUIRED.
-pkg_check_modules(FREERDP freerdp3)
-pkg_check_modules(FREERDP_SERVER freerdp-server3)
-pkg_check_modules(WINPR winpr3)
+# Server stack (listener/peer + WinPR + makecert) — required from Phase 1 on.
+pkg_check_modules(RDP REQUIRED IMPORTED_TARGET
+	freerdp3
+	freerdp-server3
+	winpr3
+	winpr-tools3
+)
+
+# Not REQUIRED yet: wired in at their respective phases (capture/encode).
 pkg_check_modules(PIPEWIRE libpipewire-0.3)
-pkg_check_modules(DBUS dbus-1)
 pkg_check_modules(AVCODEC libavcodec)
 pkg_check_modules(AVUTIL libavutil)
 
 add_executable(wayrdp
 	src/main.c
 	src/server.c
+	src/peer.c
 	src/capture/capture.c
 	src/input/input.c
 	src/encode/encoder.c
 )
 
 target_include_directories(wayrdp PRIVATE src)
+target_link_libraries(wayrdp PRIVATE PkgConfig::RDP)
 
 install(TARGETS wayrdp RUNTIME DESTINATION bin)
