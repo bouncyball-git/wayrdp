@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for wayrdp.
+#
+# PipeWire loads SPA modules and parses its config into process-global state
+# that it only releases via pw_deinit(). wayrdp keeps the PipeWire context for
+# the whole process lifetime, so LSan flags these one-time allocations at exit.
+# They are bounded and not per-frame — not a real leak. Run ASan builds with:
+#   LSAN_OPTIONS=suppressions=lsan.supp
+leak:libpipewire-0.3
+leak:pw_context_new
+leak:pw_context_load_module
+leak:pw_conf_section_for_each
+leak:pw_context_parse_conf_section

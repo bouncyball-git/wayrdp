@@ -28,8 +28,11 @@ pkg_check_modules(RDP REQUIRED IMPORTED_TARGET
 	winpr-tools3
 )
 
-# Not REQUIRED yet: wired in at their respective phases (capture/encode).
-pkg_check_modules(PIPEWIRE libpipewire-0.3)
+# Wayland capture: PipeWire data plane + sd-bus portal control plane (Phase 3).
+pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
+
+# Not REQUIRED yet: wired in at their respective phases (encode).
 pkg_check_modules(AVCODEC libavcodec)
 pkg_check_modules(AVUTIL libavutil)
 
@@ -39,11 +42,15 @@ add_executable(wayrdp
 	src/peer.c
 	src/gfx.c
 	src/capture/capture.c
+	src/capture/portal.c
+	src/capture/pipewire.c
 	src/input/input.c
 	src/encode/encoder.c
 )
 
 target_include_directories(wayrdp PRIVATE src)
-target_link_libraries(wayrdp PRIVATE PkgConfig::RDP)
+target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS)
+# SPA's POD macros type-pun; PipeWire builds with this and so must we.
+target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
 
 install(TARGETS wayrdp RUNTIME DESTINATION bin)
