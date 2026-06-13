@@ -7,6 +7,7 @@ typedef struct
 {
 	const char* bind;                   /* listen address, NULL = all interfaces */
 	int         port;                   /* listen port */
+	const char* token_path;             /* portal restore-token cache path */
 	const volatile sig_atomic_t* stop;  /* set by signal handler → graceful stop */
 } wayrdp_server_config;
 

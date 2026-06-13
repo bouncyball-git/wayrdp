@@ -9,6 +9,7 @@
 #include <winpr/tools/makecert.h>
 #include <winpr/wtsapi.h>
 
+#include "capture/capture.h"
 #include "log.h"
 #include "peer.h"
 #include "server.h"
@@ -107,6 +108,14 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.key_file = key;
 	g_params.stop = cfg->stop;
 
+	/* Open the live capture up front so we know the desktop dimensions before any
+	 * client connects (and force every client to that size). Non-fatal: without
+	 * it the server still runs, clients just see a black screen. */
+	wlog_info("opening Wayland capture...");
+	g_params.capture = wayrdp_capture_open(cfg->token_path);
+	if (!g_params.capture)
+		wlog_warn("capture unavailable — clients will see a black screen");
+
 	listener = freerdp_listener_new();
 	if (!listener)
 	{
@@ -155,6 +164,9 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	rc = 0;
 
 cleanup:
+	/* g_params.capture is intentionally NOT closed here: detached peer threads may
+	 * still be streaming from it during shutdown, and the process is exiting
+	 * anyway. It stays reachable via the static g_params (so LSan stays quiet). */
 	if (listener)
 		freerdp_listener_free(listener);
 	/* cert/key are referenced by g_params and any live peer threads; intentionally

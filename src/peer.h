@@ -8,25 +8,32 @@
 #include <freerdp/peer.h>
 #include <freerdp/server/rdpgfx.h>
 
+#include "capture/capture.h"
+#include "session.h"
+
 /* Shared, process-lifetime parameters handed to every peer thread via
  * listener->info / client->ContextExtra. Must outlive all peer threads. */
 typedef struct
 {
-	const char* cert_file;
-	const char* key_file;
+	const char*                  cert_file;
+	const char*                  key_file;
+	wayrdp_capture*              capture; /* shared live capture, NULL if unavailable */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
 
-/* Per-peer context (extends rdpContext). Owns the virtual channel manager and the
- * RDPGFX server channel. Grows with capture/encode state in later phases. */
+/* Per-peer context (extends rdpContext). Owns the virtual channel manager, the
+ * RDPGFX server channel, and (while streaming) the capture→encode→send session. */
 typedef struct
 {
 	rdpContext           _p;
 	HANDLE               vcm;
 	RdpgfxServerContext* gfx;
-	BOOL                 gfx_opened; /* GFX dynamic channel Open() succeeded */
-	BOOL                 caps_ready; /* CapsConfirm sent + surface created */
+	BOOL                 gfx_opened;      /* GFX dynamic channel Open() succeeded */
+	BOOL                 caps_ready;      /* CapsConfirm sent + surface created */
+	BOOL                 resize_requested; /* DesktopResize to capture size issued */
 	UINT16               surface_id;
+	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
+	wayrdp_session*      session;      /* owned; created once GFX is ready */
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

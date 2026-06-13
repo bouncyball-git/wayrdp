@@ -41,11 +41,12 @@ add_executable(wayrdp
 	src/server.c
 	src/peer.c
 	src/gfx.c
+	src/session.c
 	src/capture/capture.c
 	src/capture/portal.c
 	src/capture/pipewire.c
 	src/input/input.c
-	src/encode/encoder.c
+	src/encode/progressive.c
 )
 
 target_include_directories(wayrdp PRIVATE src)

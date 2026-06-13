@@ -1,0 +1,30 @@
+#ifndef WAYRDP_SESSION_H
+#define WAYRDP_SESSION_H
+
+#include <stdint.h>
+
+#include <freerdp/server/rdpgfx.h>
+
+#include "capture/capture.h"
+
+/* The capture→encode→send loop for one streaming peer. Grabs a frame from the
+ * (shared) capture, RemoteFX-Progressive encodes it, and ships it over RDPGFX
+ * as a surface frame command. See docs/PLAN.md §5/§7 Phase 4. */
+
+typedef struct wayrdp_session wayrdp_session;
+
+/* Start streaming the capture to surface `surface_id` on `gfx`. Neither cap nor
+ * gfx is owned. Returns NULL on failure. */
+wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
+                                     uint16_t surface_id);
+
+/* Grab + encode + send one frame. Returns 0 if a frame was sent, >0 if there
+ * was nothing to send (throttled or no new frame), <0 on error. */
+int wayrdp_session_tick(wayrdp_session* s);
+
+/* Record a client FrameAcknowledge (flow control). */
+void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id);
+
+void wayrdp_session_stop(wayrdp_session* s);
+
+#endif /* WAYRDP_SESSION_H */

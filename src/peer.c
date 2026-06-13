@@ -14,9 +14,11 @@
 #include "gfx.h"
 #include "log.h"
 #include "peer.h"
+#include "session.h"
 
-/* Poll cadence for the peer event loop so a stop request is noticed promptly. */
-#define WAYRDP_PEER_POLL_MS 200
+/* Idle poll cadence; while streaming we poll at the frame interval instead. */
+#define WAYRDP_PEER_POLL_MS  200
+#define WAYRDP_FRAME_POLL_MS 15 /* ~up to 60fps, capped by capture + encode */
 
 static BOOL peer_context_new(freerdp_peer* client, rdpContext* ctx)
 {
@@ -38,6 +40,11 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 	(void)client;
 	if (!c)
 		return;
+	if (c->session)
+	{
+		wayrdp_session_stop(c->session);
+		c->session = NULL;
+	}
 	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
 		WTSCloseServer(c->vcm);
@@ -64,8 +71,27 @@ static BOOL peer_post_connect(freerdp_peer* client)
 
 static BOOL peer_activate(freerdp_peer* client)
 {
-	(void)client;
-	wlog_info("peer: activated (holding connection — no graphics yet, PLAN.md Phase 2/4)");
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
+	rdpSettings*         settings = client->context->settings;
+
+	/* Resize the client desktop to the capture size so the GFX surface (created
+	 * at capture size) is never larger than the desktop. The client re-activates
+	 * at the new size; the guard prevents a resize loop. */
+	if (ctx->cap_w > 0 && !ctx->resize_requested &&
+	    ((int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) != ctx->cap_w ||
+	     (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) != ctx->cap_h))
+	{
+		ctx->resize_requested = TRUE;
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ctx->cap_w) ||
+		    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ctx->cap_h))
+			return FALSE;
+		wlog_info("peer: resizing client desktop to capture %dx%d", ctx->cap_w, ctx->cap_h);
+		return client->context->update->DesktopResize(client->context->update->context);
+	}
+
+	wlog_info("peer: activated %" PRIu32 "x%" PRIu32,
+	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
+	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 	return TRUE;
 }
 
@@ -111,6 +137,18 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	{
 		wlog_error("peer: failed to enable graphics pipeline");
 		return FALSE;
+	}
+
+	/* Remember the capture size; the client desktop is resized to it on Activate
+	 * (DesktopResize), and the GFX surface is created at it — so surface == desktop
+	 * and the encoded frame matches the surface exactly (see PLAN.md §4). */
+	if (params->capture)
+	{
+		wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
+		wayrdp_capture_info  info;
+		wayrdp_capture_info_get(params->capture, &info);
+		ctx->cap_w = info.width;
+		ctx->cap_h = info.height;
 	}
 	return TRUE;
 }
@@ -160,14 +198,15 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		if (ctx->gfx_opened)
 			handles[count++] = rdpgfx_server_get_event_handle(ctx->gfx);
 
-		DWORD status = WaitForMultipleObjects(count, handles, FALSE, WAYRDP_PEER_POLL_MS);
+		const DWORD wait_ms = ctx->session ? WAYRDP_FRAME_POLL_MS : WAYRDP_PEER_POLL_MS;
+		DWORD       status = WaitForMultipleObjects(count, handles, FALSE, wait_ms);
 		if (status == WAIT_FAILED)
 		{
 			wlog_error("peer: WaitForMultipleObjects failed");
 			break;
 		}
-		if (status == WAIT_TIMEOUT)
-			continue; /* re-check stop flag */
+		/* Fall through on WAIT_TIMEOUT too: the transport checks below are cheap
+		 * no-ops when nothing is pending, and streaming must tick every iteration. */
 
 		if (!client->CheckFileDescriptor(client))
 			break;
@@ -202,6 +241,16 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 					break;
 				}
 			}
+		}
+
+		/* Once GFX is ready, start the capture→encode→send session and push a
+		 * frame each iteration (throttled by frame-ack flow control). */
+		if (ctx->caps_ready && !ctx->session && params->capture)
+			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surface_id);
+		if (ctx->session && wayrdp_session_tick(ctx->session) < 0)
+		{
+			wlog_error("peer: streaming failed");
+			break;
 		}
 	}
 

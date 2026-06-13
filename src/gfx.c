@@ -15,8 +15,12 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 {
 	RdpgfxServerContext* gfx = ctx->gfx;
 	const rdpSettings*   settings = gfx->rdpcontext->settings;
-	const UINT32         w = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
-	const UINT32         h = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+	/* Size the surface to the capture (what we actually encode); fall back to the
+	 * client desktop when there is no capture. */
+	const UINT32 w = ctx->cap_w > 0 ? (UINT32)ctx->cap_w
+	                                : freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+	const UINT32 h = ctx->cap_h > 0 ? (UINT32)ctx->cap_h
+	                                : freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
 
 	MONITOR_DEF monitor = {
 		.left = 0,
@@ -122,9 +126,9 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 static UINT gfx_frame_acknowledge(RdpgfxServerContext*                context,
                                   const RDPGFX_FRAME_ACKNOWLEDGE_PDU* ack)
 {
-	(void)context;
-	(void)ack;
-	/* Flow control lands in Phase 4 (live frames). */
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
+	if (ctx->session)
+		wayrdp_session_ack(ctx->session, ack->frameId);
 	return CHANNEL_RC_OK;
 }
 

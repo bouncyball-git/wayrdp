@@ -25,6 +25,8 @@ struct wayrdp_pw
 
 	uint8_t* frame; /* latest frame, owned copy (written by pw thread) */
 	size_t   frame_cap;
+	uint64_t seq;          /* bumped on every new frame */
+	uint64_t last_grab_seq; /* seq of the last frame returned by grab() */
 
 	uint8_t* out; /* stable buffer returned by grab() */
 	size_t   out_cap;
@@ -98,6 +100,7 @@ static void on_process(void* data)
 			memcpy(c->frame, d->data, size);
 			c->stride = stride;
 			c->have_frame = 1;
+			c->seq++;
 		}
 		pthread_mutex_unlock(&c->mu);
 		pw_thread_loop_signal(c->loop, false);
@@ -265,12 +268,13 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 	{
 		rc = -1;
 	}
-	else if (!c->have_frame)
+	else if (!c->have_frame || c->seq == c->last_grab_seq)
 	{
-		rc = 1;
+		rc = 1; /* no frame, or no new frame since the last grab */
 	}
 	else
 	{
+		c->last_grab_seq = c->seq;
 		size_t need = (size_t)c->stride * c->height;
 		if (c->out_cap < need)
 		{

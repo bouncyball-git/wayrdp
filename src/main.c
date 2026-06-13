@@ -192,6 +192,7 @@ int main(int argc, char** argv)
 	if (capture_test)
 		return run_capture_test(token_path, 30) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
+	cfg.token_path = token_path;
 	int rc = wayrdp_server_run(&cfg);
 	wlog_info("wayrdp exiting (rc=%d)", rc);
 	return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
