@@ -12,12 +12,8 @@
 /* Cap on frames sent but not yet acknowledged, so we don't outrun the client. */
 #define WAYRDP_MAX_INFLIGHT 2
 
-/* Max changed rectangles sent per frame before the damage tracker collapses them
- * to a bounding box (docs/MULTICODEC.md P2a). */
+/* Max changed rectangles sent per frame (matches the capture's damage cap). */
 #define WAYRDP_MAX_DAMAGE_RECTS 96
-
-/* Damage tile size (also ClearCodec's natural tile/glyph granularity). */
-#define WAYRDP_DAMAGE_TILE 64
 
 struct wayrdp_session
 {
@@ -28,10 +24,11 @@ struct wayrdp_session
 	int                  width, height;
 	uint32_t             frame_id;
 	uint32_t             last_ack;
-	wayrdp_damage*       damage; /* owned; NULL unless the codec uses the damage path */
-	wayrdp_rect*         rects;  /* owned scratch for damage rects */
+	/* Damage path (ClearCodec): we send only the rects the compositor reports as
+	 * changed (from the capture's VideoDamage). rects != NULL iff this path is on. */
+	wayrdp_rect*          rects;   /* owned scratch for damage rects */
 	wayrdp_encoded_frame* eframes; /* owned scratch for per-rect encoded output */
-	int                  max_rects;
+	int                   max_rects;
 };
 
 static uint32_t now_ms(void)
@@ -67,24 +64,21 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 		return NULL;
 	}
 
-	/* ClearCodec streams only the changed tiles (the experimental damage path);
-	 * allocation failure is non-fatal — fall back to full frames. */
+	/* ClearCodec streams only the rects the compositor reports as changed (the
+	 * experimental damage path). Allocation failure is non-fatal — full frames. */
 	if (wayrdp_encoder_supports_damage(s->enc))
 	{
-		s->damage = wayrdp_damage_new(info.width, info.height, WAYRDP_DAMAGE_TILE);
 		s->rects = malloc(sizeof(wayrdp_rect) * WAYRDP_MAX_DAMAGE_RECTS);
 		s->eframes = malloc(sizeof(wayrdp_encoded_frame) * WAYRDP_MAX_DAMAGE_RECTS);
-		if (s->damage && s->rects && s->eframes)
+		if (s->rects && s->eframes)
 			s->max_rects = WAYRDP_MAX_DAMAGE_RECTS;
 		else
 		{
-			wayrdp_damage_free(s->damage);
 			free(s->rects);
 			free(s->eframes);
-			s->damage = NULL;
 			s->rects = NULL;
 			s->eframes = NULL;
-			wlog_warn("session: damage tracking unavailable — streaming full frames");
+			wlog_warn("session: damage scratch alloc failed — streaming full frames");
 		}
 	}
 
@@ -92,18 +86,23 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
 	                                                             : "RemoteFX Progressive";
 	wlog_info("session: streaming %dx%d (%s%s) to surface %u", info.width, info.height, codec_label,
-	          s->damage ? ", damage-tracked" : "", surface_id);
+	          s->rects ? ", damage-tracked" : "", surface_id);
 	return s;
 }
 
-/* Damage path: send only the changed rectangles, each as its own ClearCodec
- * SurfaceCommand, batched in one StartFrame/EndFrame. Returns 0 sent, 1 nothing
- * to send, <0 on error. */
+/* Damage path: send only the rects the compositor reported as changed (from the
+ * capture's VideoDamage — no diffing here), each as its own ClearCodec
+ * SurfaceCommand batched in one StartFrame/EndFrame. Returns 0 sent, <0 on error. */
 static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 {
-	const int n = wayrdp_damage_compute(s->damage, bgrx, stride, s->rects, s->max_rects);
-	if (n == 0)
-		return 1; /* nothing changed — send nothing */
+	int full = 0;
+	int n = wayrdp_capture_damage(s->cap, s->rects, s->max_rects, &full);
+	if (full || n <= 0)
+	{
+		/* Whole-surface repaint (first frame / no damage meta / too fragmented). */
+		s->rects[0] = (wayrdp_rect){ .x = 0, .y = 0, .w = s->width, .h = s->height };
+		n = 1;
+	}
 
 	/* Encode all changed rects in one batch (parallel for large frames), then send
 	 * them in order — seqNumbers were stamped in this same order. */
@@ -171,7 +170,7 @@ int wayrdp_session_tick(wayrdp_session* s)
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: no new frame */
 
-	if (s->damage)
+	if (s->rects)
 		return tick_damage(s, bgrx, stride);
 
 	wayrdp_encoded_frame frame;
@@ -220,7 +219,6 @@ void wayrdp_session_stop(wayrdp_session* s)
 {
 	if (!s)
 		return;
-	wayrdp_damage_free(s->damage);
 	free(s->rects);
 	free(s->eframes);
 	wayrdp_encoder_close(s->enc);

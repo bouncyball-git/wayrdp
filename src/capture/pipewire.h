@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "../encode/damage.h" /* wayrdp_rect */
+
 /* PipeWire data plane: attach a pw_stream to the portal-provided node and
  * deliver packed 32-bit BGRx frames. The pw thread loop owns all callbacks; the
  * frame buffer is mutex-guarded. Ported from the Go prototype's capture/pw.go. */
@@ -20,6 +22,11 @@ void wayrdp_pw_dims(wayrdp_pw* p, int* w, int* h, int* stride);
  * (valid until the next grab). Returns 0 on a fresh frame, >0 if none yet,
  * <0 on stream error. */
 int wayrdp_pw_grab(wayrdp_pw* p, const uint8_t** bgrx, int* stride);
+
+/* Compositor damage rects for the most recent grab, written to out[0..n). *full
+ * is set when the whole surface should be repainted (first frame, no damage meta,
+ * or too many rects). Call after a 0-return grab, on the same thread. */
+int wayrdp_pw_damage(wayrdp_pw* p, wayrdp_rect* out, int max, int* full);
 
 void wayrdp_pw_close(wayrdp_pw* p);
 

@@ -83,7 +83,6 @@ static void usage(const char* argv0)
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
 	       "  --clearcodec-test  Round-trip the ClearCodec encoder vs FreeRDP's decoder, exit\n"
-	       "  --damage-test      Unit-test the tile-diff damage tracker, exit\n"
 #endif
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
@@ -402,90 +401,6 @@ static int run_clearcodec_test(void)
 	printf("clearcodec-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
 	return n_fail;
 }
-
-/* Unit-test the damage tracker: dirty-tile detection, prev-frame update, and
- * row-run rectangle coalescing on a 256x128 surface (4x2 tiles of 64). */
-static void dt_set(uint8_t* b, int stride, int x, int y, uint8_t v)
-{
-	uint8_t* p = b + (size_t)y * stride + (size_t)x * 4;
-	p[0] = p[1] = p[2] = v;
-	p[3] = 0xFF;
-}
-
-static int dt_covers(const wayrdp_rect* r, int n, int x, int y)
-{
-	for (int i = 0; i < n; i++)
-		if (x >= r[i].x && x < r[i].x + r[i].w && y >= r[i].y && y < r[i].y + r[i].h)
-			return 1;
-	return 0;
-}
-
-static int run_damage_test(void)
-{
-	const int   w = 256, h = 128, stride = 256 * 4;
-	uint8_t*    buf = malloc((size_t)stride * h);
-	wayrdp_rect rects[96];
-	int         n, n_fail = 0;
-
-	memset(buf, 0x40, (size_t)stride * h);
-	for (int y = 0; y < h; y++)
-		for (int x = 0; x < w; x++)
-			buf[(size_t)y * stride + (size_t)x * 4 + 3] = 0xFF;
-
-	wayrdp_damage* d = wayrdp_damage_new(w, h, 64);
-
-#define CHECK(cond, desc)                                                      \
-	do                                                                         \
-	{                                                                          \
-		bool _r = (cond);                                                      \
-		printf("  [%s] %s\n", _r ? "ok  " : "FAIL", desc);                     \
-		if (!_r)                                                               \
-			n_fail++;                                                          \
-	} while (0)
-
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n > 0 && dt_covers(rects, n, 0, 0) && dt_covers(rects, n, 255, 127),
-	      "first frame repaints the whole surface");
-
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n == 0, "unchanged frame reports nothing");
-
-	dt_set(buf, stride, 80, 10, 0xFF); /* tile (1,0) */
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n == 1 && dt_covers(rects, n, 80, 10), "single-tile change -> 1 rect on it");
-	CHECK(!dt_covers(rects, n, 0, 0) && !dt_covers(rects, n, 0, 64),
-	      "change excludes untouched tiles/rows");
-
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n == 0, "prev-frame updated -> repeat is clean");
-
-	dt_set(buf, stride, 10, 80, 0xAA); /* tile (0,1) */
-	dt_set(buf, stride, 80, 80, 0xAA); /* tile (1,1), adjacent */
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n == 1 && dt_covers(rects, n, 10, 80) && dt_covers(rects, n, 80, 80),
-	      "two adjacent tiles merge into 1 rect");
-
-	(void)wayrdp_damage_compute(d, buf, stride, rects, 96);
-	dt_set(buf, stride, 10, 10, 0x11);  /* tile (0,0) */
-	dt_set(buf, stride, 200, 10, 0x11); /* tile (3,0), non-adjacent */
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n == 2 && dt_covers(rects, n, 10, 10) && dt_covers(rects, n, 200, 10),
-	      "two non-adjacent tiles -> 2 rects");
-	CHECK(!dt_covers(rects, n, 80, 10), "gap tile between them is not sent");
-
-	(void)wayrdp_damage_compute(d, buf, stride, rects, 96); /* settle to clean */
-
-	wayrdp_damage_reset(d);
-	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
-	CHECK(n > 0 && dt_covers(rects, n, 0, 0) && dt_covers(rects, n, 255, 127),
-	      "reset() forces a full repaint");
-#undef CHECK
-
-	wayrdp_damage_free(d);
-	free(buf);
-	printf("damage-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
-	return n_fail;
-}
 #endif /* WAYRDP_DIAGNOSTICS */
 
 int main(int argc, char** argv)
@@ -518,7 +433,6 @@ int main(int argc, char** argv)
 		OPT_INPUT_TEST,
 		OPT_AUTH_TEST,
 		OPT_CLEARCODEC_TEST,
-		OPT_DAMAGE_TEST,
 		OPT_ALLOW_USER,
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
@@ -552,7 +466,6 @@ int main(int argc, char** argv)
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
 		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
 		{ "clearcodec-test", no_argument, NULL, OPT_CLEARCODEC_TEST },
-		{ "damage-test", no_argument, NULL, OPT_DAMAGE_TEST },
 #endif
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
@@ -655,8 +568,6 @@ int main(int argc, char** argv)
 				return run_auth_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 			case OPT_CLEARCODEC_TEST:
 				return run_clearcodec_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
-			case OPT_DAMAGE_TEST:
-				return run_damage_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);

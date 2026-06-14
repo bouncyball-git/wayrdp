@@ -11,8 +11,12 @@
 #include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 
+#include "../encode/damage.h" /* wayrdp_rect */
 #include "../log.h"
 #include "pipewire.h"
+
+/* Max accumulated damage rects between grabs before we collapse to a full repaint. */
+#define WAYRDP_PW_MAX_DAMAGE 64
 
 struct wayrdp_pw
 {
@@ -39,8 +43,52 @@ struct wayrdp_pw
 	uint64_t seq;           /* bumped on every new frame */
 	uint64_t last_grab_seq; /* seq of the last frame returned by grab() */
 
+	/* Compositor damage (SPA_META_VideoDamage) accumulated across buffers since the
+	 * last grab — so a consumer that skips intermediate buffers under flow control
+	 * still gets every changed region. `full` means repaint the whole surface (first
+	 * frame, no damage meta, or overflow). `grab_*` is the snapshot for the last
+	 * grab (consumer-thread-only; no lock needed). */
+	wayrdp_rect dmg[WAYRDP_PW_MAX_DAMAGE];
+	int         dmg_n;
+	int         dmg_full;
+	wayrdp_rect grab_dmg[WAYRDP_PW_MAX_DAMAGE];
+	int         grab_dmg_n;
+	int         grab_dmg_full;
+
 	pthread_mutex_t mu;
 };
+
+/* Accumulate one (clamped, deduped) damage rect. Called under mu. */
+static void dmg_add(struct wayrdp_pw* c, int x, int y, int w, int h)
+{
+	if (c->dmg_full)
+		return;
+	if (x < 0)
+	{
+		w += x;
+		x = 0;
+	}
+	if (y < 0)
+	{
+		h += y;
+		y = 0;
+	}
+	if (x + w > c->width)
+		w = c->width - x;
+	if (y + h > c->height)
+		h = c->height - y;
+	if (w <= 0 || h <= 0)
+		return;
+	for (int i = 0; i < c->dmg_n; i++)
+		if (c->dmg[i].x == x && c->dmg[i].y == y && c->dmg[i].w == w && c->dmg[i].h == h)
+			return; /* duplicate from an earlier buffer */
+	if (c->dmg_n >= WAYRDP_PW_MAX_DAMAGE)
+	{
+		c->dmg_full = 1; /* too fragmented — repaint whole surface */
+		return;
+	}
+	c->dmg[c->dmg_n++] = (wayrdp_rect){ .x = x, .y = y, .w = w, .h = h };
+}
 
 /* --- stream callbacks (run on the pw thread loop) --- */
 
@@ -106,58 +154,71 @@ static void on_process(void* data)
 	if (b == NULL)
 		return;
 	struct spa_buffer* buf = b->buffer;
-
-	/* Skip frames the compositor re-sent unchanged (empty VideoDamage), so a static
-	 * screen does no encode and no send. The first frame is always taken (full
-	 * paint); buffers without the meta fall through and are processed normally. */
-	struct spa_meta* dmg = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
-	if (dmg)
+	struct spa_data*   d = &buf->datas[0];
+	if (d->data == NULL || d->chunk == NULL || d->chunk->size == 0)
 	{
-		int                     damaged = 0;
+		pw_stream_queue_buffer(c->stream, b);
+		return;
+	}
+
+	struct spa_meta* meta = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
+
+	pthread_mutex_lock(&c->mu);
+	const int first = !c->have_frame;
+	int       damaged;
+	if (!meta)
+	{
+		damaged = 1; /* no damage meta from the compositor → assume full change */
+		c->dmg_full = 1;
+	}
+	else
+	{
+		damaged = 0;
 		struct spa_meta_region* r;
-		spa_meta_for_each(r, dmg)
+		spa_meta_for_each(r, meta)
 		{
-			damaged = spa_meta_region_is_valid(r); /* first entry: valid => damage */
-			break;
+			if (!spa_meta_region_is_valid(r))
+				break; /* invalid entry marks end of the damage list */
+			damaged = 1;
+			dmg_add(c, r->region.position.x, r->region.position.y, (int)r->region.size.width,
+			        (int)r->region.size.height);
 		}
-		pthread_mutex_lock(&c->mu);
-		const int first = !c->have_frame;
+	}
+	if (first)
+		c->dmg_full = 1; /* first frame is a full paint */
+
+	/* Re-sent unchanged frame (empty damage): drop it — no copy, no seq bump, so the
+	 * consumer's grab returns "no new frame" and a static screen is silent. */
+	if (!damaged && !first)
+	{
 		pthread_mutex_unlock(&c->mu);
-		if (!damaged && !first)
-		{
-			pw_stream_queue_buffer(c->stream, b);
-			return;
-		}
+		pw_stream_queue_buffer(c->stream, b);
+		return;
 	}
 
-	struct spa_data* d = &buf->datas[0];
-	if (d->data != NULL && d->chunk != NULL && d->chunk->size > 0)
+	const uint32_t stride = d->chunk->stride;
+	const uint32_t size = d->chunk->size;
+	const int      w = 1 - c->hold_idx; /* the buffer the consumer isn't holding */
+	if (c->buf_cap[w] < size)
 	{
-		uint32_t stride = d->chunk->stride;
-		uint32_t size = d->chunk->size;
-		pthread_mutex_lock(&c->mu);
-		const int w = 1 - c->hold_idx; /* the buffer the consumer isn't holding */
-		if (c->buf_cap[w] < size)
+		uint8_t* nb = realloc(c->buf[w], size);
+		if (nb)
 		{
-			uint8_t* nb = realloc(c->buf[w], size);
-			if (nb)
-			{
-				c->buf[w] = nb;
-				c->buf_cap[w] = size;
-			}
+			c->buf[w] = nb;
+			c->buf_cap[w] = size;
 		}
-		if (c->buf_cap[w] >= size && c->buf[w])
-		{
-			memcpy(c->buf[w], d->data, size);
-			c->ready_idx = w;
-			c->ready_stride = (int)stride;
-			c->stride = (int)stride;
-			c->have_frame = 1;
-			c->seq++;
-		}
-		pthread_mutex_unlock(&c->mu);
-		pw_thread_loop_signal(c->loop, false);
 	}
+	if (c->buf_cap[w] >= size && c->buf[w])
+	{
+		memcpy(c->buf[w], d->data, size);
+		c->ready_idx = w;
+		c->ready_stride = (int)stride;
+		c->stride = (int)stride;
+		c->have_frame = 1;
+		c->seq++;
+	}
+	pthread_mutex_unlock(&c->mu);
+	pw_thread_loop_signal(c->loop, false);
 	pw_stream_queue_buffer(c->stream, b);
 }
 
@@ -345,10 +406,30 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 		c->hold_idx = c->ready_idx;
 		*bgrx = c->buf[c->hold_idx];
 		*stride = c->ready_stride;
+		/* Snapshot the damage accumulated since the last grab, then reset it. */
+		c->grab_dmg_full = c->dmg_full;
+		c->grab_dmg_n = c->dmg_n;
+		for (int i = 0; i < c->dmg_n; i++)
+			c->grab_dmg[i] = c->dmg[i];
+		c->dmg_n = 0;
+		c->dmg_full = 0;
 		rc = 0;
 	}
 	pthread_mutex_unlock(&c->mu);
 	return rc;
+}
+
+int wayrdp_pw_damage(struct wayrdp_pw* c, wayrdp_rect* out, int max, int* full)
+{
+	/* Returns the damage rects for the most recent successful grab. Consumer-thread
+	 * only (grab and this run on the same thread), so no lock is needed. */
+	*full = c->grab_dmg_full;
+	int n = c->grab_dmg_n;
+	if (n > max)
+		n = max;
+	for (int i = 0; i < n; i++)
+		out[i] = c->grab_dmg[i];
+	return n;
 }
 
 void wayrdp_pw_close(struct wayrdp_pw* c)

@@ -90,7 +90,6 @@ add_executable(wayrdp
 	src/encode/progressive.c
 	src/encode/h264.c
 	src/encode/clearcodec.c
-	src/encode/damage.c
 )
 
 find_library(PAM_LIBRARY pam REQUIRED)

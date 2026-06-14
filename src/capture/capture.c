@@ -72,6 +72,11 @@ int wayrdp_capture_grab(wayrdp_capture* c, const uint8_t** bgrx, int* stride)
 	return rc;
 }
 
+int wayrdp_capture_damage(wayrdp_capture* c, wayrdp_rect* out, int max, int* full)
+{
+	return wayrdp_pw_damage(c->pw, out, max, full);
+}
+
 void wayrdp_capture_close(wayrdp_capture* c)
 {
 	if (!c)
