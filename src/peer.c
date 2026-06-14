@@ -7,10 +7,12 @@
 #include <freerdp/server/rdpgfx.h>
 #include <freerdp/settings.h>
 
+#include <winpr/crt.h>
 #include <winpr/synch.h>
 #include <winpr/thread.h>
 #include <winpr/wtsapi.h>
 
+#include "auth.h"
 #include "gfx.h"
 #include "input/input.h"
 #include "input/pointer.h"
@@ -52,6 +54,11 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 		wayrdp_input_close(c->input);
 		c->input = NULL;
 	}
+	if (c->authenticated)
+	{
+		wayrdp_auth_logout(c->owner_user);
+		c->authenticated = FALSE;
+	}
 	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
 		WTSCloseServer(c->vcm);
@@ -62,6 +69,39 @@ static BOOL peer_capabilities(freerdp_peer* client)
 {
 	(void)client;
 	return TRUE;
+}
+
+/* Extract a (possibly UNICODE) auth-identity field as a fresh UTF-8 string. */
+static char* identity_field(const SEC_WINNT_AUTH_IDENTITY* id, const void* field, ULONG len)
+{
+	if (!field)
+		return NULL;
+	if (id->Flags & SEC_WINNT_AUTH_IDENTITY_UNICODE)
+		return ConvertWCharNToUtf8Alloc((const WCHAR*)field, len, NULL);
+	return _strdup((const char*)field);
+}
+
+/* Logon callback: fires right after protocol negotiation. With NLA (automatic=
+ * TRUE) the identity is already verified by the library, so authorize + claim
+ * here. On the TLS path (automatic=FALSE) the identity is still empty — the
+ * client's credentials arrive later in the ClientInfo PDU — so we defer PAM auth
+ * to PostConnect and just allow the handshake to continue. Returns FALSE to deny. */
+static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* identity, BOOL automatic)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
+
+	if (!automatic)
+		return TRUE; /* TLS: authenticate in PostConnect from settings */
+
+	char* user = identity_field(identity, identity->User, identity->UserLength);
+	BOOL  ok = user && wayrdp_auth_authorize(user);
+	if (ok)
+	{
+		ctx->authenticated = TRUE;
+		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", user);
+	}
+	free(user);
+	return ok;
 }
 
 /* ---- FreeRDP input callbacks → uinput. ctx->input is NULL until streaming
@@ -117,7 +157,24 @@ static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16
 
 static BOOL peer_post_connect(freerdp_peer* client)
 {
-	rdpSettings* settings = client->context->settings;
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
+	rdpSettings*         settings = client->context->settings;
+
+	/* TLS path: the client's credentials are now available in settings (sent in
+	 * the ClientInfo PDU). Authenticate via PAM. (NLA already authenticated in the
+	 * Logon callback, so ctx->authenticated is already set there.) */
+	if (!ctx->authenticated)
+	{
+		const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
+		const char* pass = freerdp_settings_get_string(settings, FreeRDP_Password);
+		if (!user || !wayrdp_auth_login(user, pass))
+		{
+			wlog_warn("peer: authentication failed for '%s' — rejecting", user ? user : "(none)");
+			return FALSE;
+		}
+		ctx->authenticated = TRUE;
+		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", user);
+	}
 
 	wlog_info("peer: %s connected, desktop %" PRIu32 "x%" PRIu32 "x%" PRIu32, client->hostname,
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
@@ -178,10 +235,17 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 		return FALSE;
 	}
 
-	/* TLS-only to start; NLA is enabled later (PLAN.md Phase 6). */
+	/* NLA only when a SAM file is supplied (NTLM needs hashes PAM can't give);
+	 * otherwise TLS-only with PAM auth in the Logon callback. */
+	const BOOL nla = params->ntlm_sam != NULL;
+	if (nla && !freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, params->ntlm_sam))
+	{
+		wlog_error("peer: failed to set NTLM SAM file");
+		return FALSE;
+	}
 	if (!freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE) ||
-	    !freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, nla) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_ExtSecurity, FALSE) ||
 	    !freerdp_settings_set_uint32(settings, FreeRDP_EncryptionLevel,
 	                                 ENCRYPTION_LEVEL_CLIENT_COMPATIBLE) ||
@@ -239,6 +303,7 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 	client->Capabilities = peer_capabilities;
 	client->PostConnect = peer_post_connect;
 	client->Activate = peer_activate;
+	client->Logon = peer_logon;
 
 	if (!client->Initialize(client))
 	{

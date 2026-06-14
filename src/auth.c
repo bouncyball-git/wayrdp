@@ -1,0 +1,209 @@
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <security/pam_appl.h>
+
+#include "auth.h"
+#include "log.h"
+
+/* ----- PAM ----- */
+
+/* Conversation callback: hand PAM the password (stashed in appdata_ptr). */
+static int pam_conv_cb(int num_msg, const struct pam_message** msg, struct pam_response** resp,
+                       void* appdata_ptr)
+{
+	const char* password = (const char*)appdata_ptr;
+	if (num_msg <= 0)
+		return PAM_CONV_ERR;
+
+	struct pam_response* reply = calloc((size_t)num_msg, sizeof(*reply));
+	if (!reply)
+		return PAM_CONV_ERR;
+
+	for (int i = 0; i < num_msg; i++)
+	{
+		switch (msg[i]->msg_style)
+		{
+			case PAM_PROMPT_ECHO_OFF: /* password */
+			case PAM_PROMPT_ECHO_ON:  /* username (rare) */
+				reply[i].resp = strdup(password ? password : "");
+				if (!reply[i].resp)
+				{
+					for (int j = 0; j < i; j++)
+						free(reply[j].resp);
+					free(reply);
+					return PAM_CONV_ERR;
+				}
+				break;
+			default:
+				break;
+		}
+	}
+	*resp = reply;
+	return PAM_SUCCESS;
+}
+
+static bool pam_check(const char* service, const char* user, const char* password)
+{
+	struct pam_conv conv = { .conv = pam_conv_cb, .appdata_ptr = (void*)password };
+	pam_handle_t*   pamh = NULL;
+
+	int rc = pam_start(service, user, &conv, &pamh);
+	if (rc != PAM_SUCCESS)
+	{
+		wlog_error("auth: pam_start failed (%s) — is /etc/pam.d/%s installed?",
+		           pam_strerror(NULL, rc), service);
+		return false;
+	}
+
+	rc = pam_authenticate(pamh, 0);
+	if (rc == PAM_SUCCESS)
+		rc = pam_acct_mgmt(pamh, 0);
+
+	pam_end(pamh, rc);
+	return rc == PAM_SUCCESS;
+}
+
+/* ----- allowlist + single-owner ownership ----- */
+
+static const char* const* g_allow;
+static const char*        g_pam_service = "wayrdp";
+static int                g_reconnect_window_s = 30;
+static bool               g_lock_on_release = true;
+static bool               g_logout_on_release;
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static char            g_owner[256];   /* current/last owner ("" = none) */
+static int             g_active;       /* active connections for the owner */
+static struct timespec g_released_at;  /* when g_active last hit 0 */
+
+void wayrdp_auth_init(const wayrdp_auth_config* cfg)
+{
+	g_allow = cfg->allow_users;
+	if (cfg->pam_service && *cfg->pam_service)
+		g_pam_service = cfg->pam_service;
+	g_reconnect_window_s = cfg->reconnect_window_s;
+	g_lock_on_release = cfg->lock_on_release;
+	g_logout_on_release = cfg->logout_on_release;
+}
+
+static bool allowed_user(const char* user)
+{
+	if (!g_allow || !g_allow[0])
+		return true; /* empty allowlist = allow any PAM-authenticated user */
+	for (size_t i = 0; g_allow[i]; i++)
+		if (strcmp(g_allow[i], user) == 0)
+			return true;
+	return false;
+}
+
+static long elapsed_s(const struct timespec* since)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (long)(now.tv_sec - since->tv_sec);
+}
+
+/* Claim the single-owner session. Caller holds nothing; this locks internally. */
+static bool claim_owner(const char* user)
+{
+	bool ok = false;
+	pthread_mutex_lock(&g_mu);
+
+	const bool unowned = g_owner[0] == '\0';
+	const bool same = strcmp(g_owner, user) == 0;
+	const bool expired = g_active == 0 && !unowned && elapsed_s(&g_released_at) >= g_reconnect_window_s;
+
+	if (unowned || same || expired)
+	{
+		snprintf(g_owner, sizeof(g_owner), "%s", user);
+		g_active++;
+		ok = true;
+		wlog_info("auth: session claimed by '%s' (active=%d)", user, g_active);
+	}
+	else
+	{
+		wlog_warn("auth: '%s' rejected — session held by '%s' (reconnect window)", user, g_owner);
+	}
+
+	pthread_mutex_unlock(&g_mu);
+	return ok;
+}
+
+bool wayrdp_auth_authorize(const char* user)
+{
+	if (!user || !*user)
+	{
+		wlog_warn("auth: empty username rejected");
+		return false;
+	}
+	if (!allowed_user(user))
+	{
+		wlog_warn("auth: '%s' not in allowlist", user);
+		return false;
+	}
+	return claim_owner(user);
+}
+
+bool wayrdp_auth_login(const char* user, const char* password)
+{
+	if (!user || !*user)
+	{
+		wlog_warn("auth: empty username rejected");
+		return false;
+	}
+	if (!allowed_user(user))
+	{
+		wlog_warn("auth: '%s' not in allowlist", user);
+		return false;
+	}
+	if (!pam_check(g_pam_service, user, password ? password : ""))
+	{
+		wlog_warn("auth: PAM rejected '%s'", user);
+		return false;
+	}
+	return claim_owner(user);
+}
+
+void wayrdp_auth_logout(const char* user)
+{
+	if (!user || !*user)
+		return;
+
+	bool released = false;
+	pthread_mutex_lock(&g_mu);
+	if (strcmp(g_owner, user) == 0)
+	{
+		if (g_active > 0)
+			g_active--;
+		if (g_active == 0)
+		{
+			clock_gettime(CLOCK_MONOTONIC, &g_released_at);
+			wlog_info("auth: '%s' disconnected — holding session %ds for reconnect", user,
+			          g_reconnect_window_s);
+			released = true;
+		}
+	}
+	pthread_mutex_unlock(&g_mu);
+
+	if (!released)
+		return;
+
+	/* Secure the session on disconnect (see auth.h). Both are best-effort. */
+	if (g_logout_on_release)
+	{
+		char cmd[320];
+		snprintf(cmd, sizeof(cmd), "loginctl terminate-user %s", user);
+		int rc = system(cmd);
+		wlog_info("auth: terminate-user %s (rc=%d)", user, rc);
+	}
+	else if (g_lock_on_release)
+	{
+		/* Lock the desktop so the physical screen is protected and reconnect
+		 * requires re-auth, without destroying session state. */
+		int rc = system("loginctl lock-session 2>/dev/null || loginctl lock-sessions");
+		wlog_info("auth: locked session on disconnect (rc=%d)", rc);
+	}
+}

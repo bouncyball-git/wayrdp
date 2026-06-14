@@ -9,6 +9,7 @@
 #include <winpr/tools/makecert.h>
 #include <winpr/wtsapi.h>
 
+#include "auth.h"
 #include "capture/capture.h"
 #include "log.h"
 #include "peer.h"
@@ -106,7 +107,22 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 
 	g_params.cert_file = cert;
 	g_params.key_file = key;
+	g_params.ntlm_sam = cfg->ntlm_sam;
 	g_params.stop = cfg->stop;
+
+	const wayrdp_auth_config auth_cfg = {
+		.allow_users = cfg->allow_users,
+		.pam_service = cfg->pam_service,
+		.reconnect_window_s = cfg->reconnect_window_s,
+		.lock_on_release = cfg->lock_on_release != 0,
+		.logout_on_release = cfg->logout_on_release != 0,
+	};
+	wayrdp_auth_init(&auth_cfg);
+	wlog_info("auth: PAM service '%s', %s, reconnect window %ds, on-release: %s",
+	          cfg->pam_service ? cfg->pam_service : "wayrdp",
+	          cfg->ntlm_sam ? "NLA (NTLM SAM)" : "TLS-only", cfg->reconnect_window_s,
+	          cfg->logout_on_release ? "terminate-user"
+	                                 : (cfg->lock_on_release ? "lock-session" : "keep"));
 
 	/* Open the live capture up front so we know the desktop dimensions before any
 	 * client connects (and force every client to that size). Non-fatal: without

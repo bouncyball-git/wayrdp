@@ -5,10 +5,19 @@
 
 typedef struct
 {
-	const char* bind;                   /* listen address, NULL = all interfaces */
-	int         port;                   /* listen port */
-	const char* token_path;             /* portal restore-token cache path */
-	const volatile sig_atomic_t* stop;  /* set by signal handler → graceful stop */
+	const char* bind;       /* listen address, NULL = all interfaces */
+	int         port;       /* listen port */
+	const char* token_path; /* portal restore-token cache path */
+
+	/* Access control (see auth.h). */
+	const char* const* allow_users;   /* NULL-terminated allowlist (NULL = allow any) */
+	const char*        pam_service;   /* PAM service name (default "wayrdp") */
+	int                reconnect_window_s;
+	int                lock_on_release;   /* loginctl lock-session on release (default 1) */
+	int                logout_on_release; /* loginctl terminate-user on release */
+	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */
+
+	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;
 
 /* Run the RDP listener until *cfg->stop becomes nonzero. Returns 0 on clean

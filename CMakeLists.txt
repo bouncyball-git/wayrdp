@@ -42,6 +42,7 @@ add_executable(wayrdp
 	src/peer.c
 	src/gfx.c
 	src/session.c
+	src/auth.c
 	src/capture/capture.c
 	src/capture/portal.c
 	src/capture/pipewire.c
@@ -50,8 +51,11 @@ add_executable(wayrdp
 	src/encode/progressive.c
 )
 
+find_library(PAM_LIBRARY pam REQUIRED)
+
 target_include_directories(wayrdp PRIVATE src)
-target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS)
+target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS
+	${PAM_LIBRARY})
 # SPA's POD macros type-pun; PipeWire builds with this and so must we.
 target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
 

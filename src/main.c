@@ -1,10 +1,13 @@
 #include <getopt.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "auth.h"
 #include "capture/capture.h"
 #include "input/input.h"
 #include "input/pointer.h"
@@ -32,6 +35,14 @@ static void usage(const char* argv0)
 	       "  --bind ADDR        Listen address (default: all interfaces)\n"
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
+	       "  --allow-user USER  Allow this user to connect (repeatable; default: the running "
+	       "user)\n"
+	       "  --pam-service NAME PAM service name (default: wayrdp)\n"
+	       "  --reconnect-window S  Hold the session S seconds for the owner to reconnect "
+	       "(default: 30)\n"
+	       "  --no-lock          Don't lock the desktop on disconnect (default: lock it)\n"
+	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
+	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --version          Print version and exit\n"
@@ -105,6 +116,49 @@ static int run_capture_test(const char* token_path, int frames)
 	return rc;
 }
 
+/* Exercise the single-owner ownership state machine (the exact claim/release/
+ * reconnect-window logic used in the live Logon/PostConnect path) — no PAM, no
+ * network, no side effects (lock/terminate disabled). Verifies Phase 6 ownership. */
+static int run_auth_test(void)
+{
+	const char* const  allow[] = { NULL }; /* empty = allow any user (skip allowlist) */
+	wayrdp_auth_config cfg = {
+		.allow_users = allow,
+		.pam_service = "wayrdp",
+		.reconnect_window_s = 1,
+		.lock_on_release = false,
+		.logout_on_release = false,
+	};
+	wayrdp_auth_init(&cfg);
+
+	int n_fail = 0;
+#define CHECK(cond, desc)                                                      \
+	do                                                                         \
+	{                                                                          \
+		bool _r = (cond);                                                      \
+		printf("  [%s] %s\n", _r ? "ok  " : "FAIL", desc);                     \
+		if (!_r)                                                               \
+			n_fail++;                                                          \
+	} while (0)
+
+	CHECK(wayrdp_auth_authorize("alice"), "alice claims the unowned session");
+	CHECK(wayrdp_auth_authorize("alice"), "alice's 2nd connection allowed (same owner)");
+	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED while alice is active");
+	wayrdp_auth_logout("alice");
+	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED — alice still has one active");
+	wayrdp_auth_logout("alice"); /* active → 0, reconnect window opens */
+	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED within the reconnect window");
+	CHECK(wayrdp_auth_authorize("alice"), "alice reconnects within the window");
+	wayrdp_auth_logout("alice");
+	struct timespec two_s = { .tv_sec = 2 };
+	nanosleep(&two_s, NULL); /* exceed the 1s window */
+	CHECK(wayrdp_auth_authorize("bob"), "bob claims after the window expires");
+#undef CHECK
+
+	printf("auth-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
+	return n_fail;
+}
+
 /* Inject a recognizable cursor + keyboard sequence so injection can be confirmed
  * visually. Focus a text editor before running. Verifies the Phase 5 input path. */
 static int run_input_test(void)
@@ -160,26 +214,46 @@ int main(int argc, char** argv)
 	wayrdp_server_config cfg = {
 		.bind = NULL,
 		.port = WAYRDP_DEFAULT_PORT,
+		.pam_service = "wayrdp",
+		.reconnect_window_s = 30,
+		.lock_on_release = 1, /* secure default: lock the desktop on disconnect */
 		.stop = &g_stop,
 	};
 
 	const char* token_path = NULL;
 	int         capture_test = 0;
+	int         input_test = 0;
 
-	int input_test = 0;
+	/* Allowlist accumulated from --allow-user (NULL-terminated). */
+	const char* allow[32] = { 0 };
+	size_t      allow_n = 0;
 
 	enum
 	{
 		OPT_TOKEN = 256,
 		OPT_CAPTURE_TEST,
 		OPT_INPUT_TEST,
+		OPT_AUTH_TEST,
+		OPT_ALLOW_USER,
+		OPT_PAM_SERVICE,
+		OPT_RECONNECT,
+		OPT_LOGOUT_ON_RELEASE,
+		OPT_NO_LOCK,
+		OPT_NTLM_SAM,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
 		{ "port", required_argument, NULL, 'p' },
 		{ "token", required_argument, NULL, OPT_TOKEN },
+		{ "allow-user", required_argument, NULL, OPT_ALLOW_USER },
+		{ "pam-service", required_argument, NULL, OPT_PAM_SERVICE },
+		{ "reconnect-window", required_argument, NULL, OPT_RECONNECT },
+		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
+		{ "no-lock", no_argument, NULL, OPT_NO_LOCK },
+		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
+		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 },
@@ -208,12 +282,33 @@ int main(int argc, char** argv)
 			case OPT_TOKEN:
 				token_path = optarg;
 				break;
+			case OPT_ALLOW_USER:
+				if (allow_n < (sizeof(allow) / sizeof(allow[0])) - 1)
+					allow[allow_n++] = optarg;
+				break;
+			case OPT_PAM_SERVICE:
+				cfg.pam_service = optarg;
+				break;
+			case OPT_RECONNECT:
+				cfg.reconnect_window_s = (int)strtol(optarg, NULL, 10);
+				break;
+			case OPT_LOGOUT_ON_RELEASE:
+				cfg.logout_on_release = 1;
+				break;
+			case OPT_NO_LOCK:
+				cfg.lock_on_release = 0;
+				break;
+			case OPT_NTLM_SAM:
+				cfg.ntlm_sam = optarg;
+				break;
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
 				break;
 			case OPT_INPUT_TEST:
 				input_test = 1;
 				break;
+			case OPT_AUTH_TEST:
+				return run_auth_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);
 				return EXIT_SUCCESS;
@@ -240,6 +335,15 @@ int main(int argc, char** argv)
 			snprintf(token_buf, sizeof(token_buf), "portal-token");
 		token_path = token_buf;
 	}
+
+	/* Default the allowlist to the user wayrdp runs as (its own session). */
+	if (allow_n == 0)
+	{
+		const struct passwd* pw = getpwuid(geteuid());
+		if (pw && pw->pw_name)
+			allow[allow_n++] = pw->pw_name;
+	}
+	cfg.allow_users = allow;
 
 	struct sigaction sa = { 0 };
 	sa.sa_handler = on_signal;

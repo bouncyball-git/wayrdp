@@ -18,7 +18,8 @@ typedef struct
 {
 	const char*                  cert_file;
 	const char*                  key_file;
-	wayrdp_capture*              capture; /* shared live capture, NULL if unavailable */
+	const char*                  ntlm_sam; /* NLA NTLM SAM file; NULL = TLS-only + PAM */
+	wayrdp_capture*              capture;  /* shared live capture, NULL if unavailable */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
 
@@ -36,6 +37,8 @@ typedef struct
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
 	wayrdp_session*      session;      /* owned; created once GFX is ready */
 	wayrdp_input*        input;        /* owned; uinput device (NULL if unavailable) */
+	BOOL                 authenticated; /* Logon succeeded → must release on teardown */
+	char                 owner_user[256];
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

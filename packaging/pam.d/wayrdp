@@ -1,0 +1,5 @@
+# PAM service for wayrdp — install to /etc/pam.d/wayrdp
+# Authenticates the connecting RDP user against the system password database.
+# (Arch/Manjaro use system-auth; on Debian/Fedora use common-auth/password-auth.)
+auth       include   system-auth
+account    include   system-auth
