@@ -2,29 +2,33 @@
 # Keys are the long CLI flag names; command-line arguments override these.
 # Lines are "key = value" (or "key value"); '#' starts a comment.
 
-# Listen address and port
-# bind = 0.0.0.0
+# --- Network ---
+# bind = 0.0.0.0          # listen address (default: all interfaces)
 port = 3389
 
-# Access control
-# allow-user is repeatable; defaults to the user wayrdp runs as.
+# --- Access control ---
+# Who may connect (repeatable). Defaults to the user wayrdp runs as.
 # allow-user = alice
 # allow-user = bob
 pam-service = wayrdp
 
-# Hold the session this many seconds for the owner to reconnect.
+# Hold the session this many seconds for the owner to reconnect after a drop.
 reconnect-window = 30
 
-# On disconnect: lock the desktop (default). Set no-lock to leave it unlocked,
-# or logout-on-release to terminate the session instead (multi-user only).
-# no-lock = false
-# logout-on-release = false
+# On disconnect: lock the desktop (default). Uncomment one to change:
+# no-lock = false           # leave the desktop unlocked, just free the RDP slot
+# logout-on-release = false # terminate the session instead (multi-user/kiosk only)
 
+# --- Encoding (AVC420 / H.264 for desktop clients) ---
+# Backend: auto | nvenc | vaapi | x264.  auto = NVENC -> VAAPI -> x264.
+# (NVENC needs a non-sanitizer build; ASan dev builds fall back to x264.)
+h264-encoder = auto
+# Bitrate in kbps, 0 = auto (scaled to the resolution, ~16.6 Mbps at 1440p).
+h264-bitrate = 0
+
+# --- Security ---
 # Enable NLA by pointing at an NTLM SAM file (otherwise TLS-only + PAM).
 # ntlm-sam = /etc/wayrdp/sam
 
-# AVC420/H.264 bitrate in kbps (0 = auto, scaled to the resolution).
-# h264-bitrate = 0
-
-# Portal restore-token cache path
-# token = ~/.config/wayrdp/portal-token
+# --- Capture ---
+# token = ~/.config/wayrdp/portal-token   # restore-token cache path
