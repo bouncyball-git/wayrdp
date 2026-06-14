@@ -77,7 +77,6 @@ static const char* codec_name(wayrdp_codec codec)
 	{
 		case WAYRDP_CODEC_AVC420: return "AVC420";
 		case WAYRDP_CODEC_CLEARCODEC: return "ClearCodec";
-		case WAYRDP_CODEC_SCHEDULED: return "Scheduled (ClearCodec + AVC420)";
 		default: return "Progressive";
 	}
 }
@@ -89,7 +88,7 @@ static UINT gfx_confirm(RdpgfxServerContext* context, wayrdp_peer_context* ctx, 
                         wayrdp_codec codec)
 {
 	rdpSettings* settings = context->rdpcontext->settings;
-	const BOOL h264 = (codec == WAYRDP_CODEC_AVC420 || codec == WAYRDP_CODEC_SCHEDULED);
+	const BOOL   h264 = (codec == WAYRDP_CODEC_AVC420);
 
 	if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, h264) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE) ||
@@ -174,12 +173,7 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 		{
 			RDPGFX_CAPSET caps = *best;
 			caps.flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
-			/* Default to plain full-frame AVC420 (fast, smooth, robust); --codec
-			 * mixed opts into the per-frame ClearCodec/AVC scheduler. */
-			const wayrdp_codec c = (ctx->codec_pref == WAYRDP_CODEC_PREF_MIXED)
-			                           ? WAYRDP_CODEC_SCHEDULED
-			                           : WAYRDP_CODEC_AVC420;
-			return gfx_confirm(context, ctx, &caps, c);
+			return gfx_confirm(context, ctx, &caps, WAYRDP_CODEC_AVC420);
 		}
 	}
 

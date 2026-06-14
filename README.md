@@ -28,13 +28,11 @@ the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
     tuned for sharp screen-content text.
   - **RemoteFX Progressive** for clients that disable AVC (e.g. the MS mobile
     client), with the **v8.1 caps clamp** that avoids the `0xD06` abort.
-  - **ClearCodec** (lossless, pixel-perfect text) via `--codec clear` — a
-    from-scratch encoder (FreeRDP ships only a decoder), verified byte-for-byte
-    against FreeRDP's `clear_decompress`.
-  - **`--codec mixed`** — an experimental per-frame ClearCodec/AVC420 region
-    scheduler (lossless text when idle, AVC on motion). See
-    [docs/MULTICODEC.md](docs/MULTICODEC.md). The default (`auto`) is plain
-    full-frame AVC420, which is the fastest and smoothest for interactive use.
+  - **ClearCodec** (lossless, pixel-perfect text) via `--codec clear`
+    *(experimental)* — a from-scratch encoder (FreeRDP ships only a decoder),
+    verified byte-for-byte against FreeRDP's `clear_decompress`. Heavy on
+    photographic/video content; the default (`auto`) full-frame AVC420 is the
+    fastest and smoothest for interactive use.
 - **Input** via a `uinput` virtual keyboard + absolute pointer, with
   multi-monitor / HiDPI-correct pointer mapping (the device is ranged to the
   whole logical desktop; RDP coords map into the captured output's sub-rect).
@@ -118,7 +116,7 @@ wayrdp --port 3389                       # TLS-only + PAM, lock on disconnect
 wayrdp --allow-user alice --allow-user bob
 wayrdp --h264-encoder nvenc              # force NVENC (else auto: nvenc→vaapi→x264)
 wayrdp --h264-bitrate 8000               # cap AVC420 at 8 Mbps (0 = auto)
-wayrdp --codec clear                     # force lossless ClearCodec (sharp text)
+wayrdp --codec clear                     # force lossless ClearCodec (experimental)
 ```
 
 Connect from any RDP client, e.g.:

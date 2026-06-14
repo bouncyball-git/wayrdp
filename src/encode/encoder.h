@@ -21,7 +21,6 @@ typedef enum
 	WAYRDP_CODEC_PROGRESSIVE,
 	WAYRDP_CODEC_AVC420,
 	WAYRDP_CODEC_CLEARCODEC,
-	WAYRDP_CODEC_SCHEDULED, /* per-rect mix of ClearCodec + AVC420 (the region scheduler) */
 } wayrdp_codec;
 
 /* H.264 backend preference (AVC420 only). AUTO tries NVENC → VAAPI → x264. */
@@ -43,10 +42,9 @@ typedef enum
 {
 	WAYRDP_CODEC_PREF_AUTO,  /* full-frame AVC420 when available, else Progressive */
 	WAYRDP_CODEC_PREF_CLEAR, /* force lossless ClearCodec (damage-tracked) */
-	WAYRDP_CODEC_PREF_MIXED, /* per-frame ClearCodec/AVC420 region scheduler (opt-in) */
 } wayrdp_codec_pref;
 
-/* Parse "auto"/"clear"/"mixed" (anything else, incl. "avc", → AUTO). */
+/* Parse "auto"/"clear" (anything else, incl. "avc", → AUTO). */
 wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s);
 
 /* One encoded frame, ready to drop into an RDPGFX_SURFACE_COMMAND. */

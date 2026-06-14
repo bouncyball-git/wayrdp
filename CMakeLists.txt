@@ -91,7 +91,6 @@ add_executable(wayrdp
 	src/encode/h264.c
 	src/encode/clearcodec.c
 	src/encode/damage.c
-	src/encode/scheduler.c
 )
 
 find_library(PAM_LIBRARY pam REQUIRED)

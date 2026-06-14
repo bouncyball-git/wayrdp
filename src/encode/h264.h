@@ -31,14 +31,6 @@ wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps, wayrdp_h2
 int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
                       RDPGFX_AVC420_BITMAP_STREAM* out);
 
-/* Like wayrdp_h264_frame, but the AVC420 metablock advertises `rects` for blit
- * (the H.264 image is still the full surface, so temporal prediction stays
- * intact), and `force_key` requests an IDR keyframe — set it when AVC resumes
- * after a gap so a P-frame never references a frame the client lacks. */
-int wayrdp_h264_frame_regions(wayrdp_h264* h, const uint8_t* bgrx, int stride,
-                              const wayrdp_rect* rects, int n, int force_key,
-                              RDPGFX_AVC420_BITMAP_STREAM* out);
-
 void wayrdp_h264_close(wayrdp_h264* h);
 
 #endif /* WAYRDP_H264_H */

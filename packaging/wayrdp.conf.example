@@ -26,12 +26,11 @@ reconnect-window = 30
 h264-encoder = auto
 # Bitrate in kbps, 0 = auto (scaled to the resolution, ~16.6 Mbps at 1440p).
 h264-bitrate = 0
-# Codec selection: auto | clear | mixed.
+# Codec selection: auto | clear.
 #   auto  = full-frame AVC420/H.264 on AVC-capable clients (fast + smooth, the
 #           recommended default); RemoteFX Progressive on mobile clients.
-#   clear = force lossless ClearCodec (pixel-perfect text, heavier on photos/video).
-#   mixed = per-frame ClearCodec/AVC420 region scheduler (lossless text when idle;
-#           experimental — lower frame rate than auto).
+#   clear = force lossless ClearCodec, damage-tracked (pixel-perfect text, but
+#           EXPERIMENTAL and much heavier on photographic/video content).
 codec = auto
 
 # --- Security ---

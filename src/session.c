@@ -6,7 +6,6 @@
 
 #include "encode/damage.h"
 #include "encode/encoder.h"
-#include "encode/scheduler.h"
 #include "log.h"
 #include "session.h"
 
@@ -29,8 +28,6 @@ struct wayrdp_session
 	int                  width, height;
 	uint32_t             frame_id;
 	uint32_t             last_ack;
-	wayrdp_scheduler*    scheduler; /* owned; set instead of enc in SCHEDULED mode */
-	wayrdp_sched_cmd*    cmds;      /* owned scratch for scheduler command list */
 	wayrdp_damage*       damage; /* owned; NULL unless the codec uses the damage path */
 	wayrdp_rect*         rects;  /* owned scratch for damage rects */
 	wayrdp_encoded_frame* eframes; /* owned scratch for per-rect encoded output */
@@ -60,60 +57,40 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	s->width = info.width;
 	s->height = info.height;
 
-	/* SCHEDULED owns a scheduler (ClearCodec + AVC420); other codecs open a plain
-	 * encoder. gfx already CONFIRMED `codec`, so failing to open it would diverge
-	 * from what the client expects — fail the session cleanly instead. */
-	if (codec == WAYRDP_CODEC_SCHEDULED)
-		s->scheduler = wayrdp_scheduler_open(info.width, info.height, bitrate_kbps, h264_enc);
-	else
-		s->enc = wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps, h264_enc);
-	if (!s->scheduler && !s->enc)
+	/* gfx already CONFIRMED `codec`, so failing to open it would diverge from what
+	 * the client expects — fail the session cleanly instead. */
+	s->enc = wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps, h264_enc);
+	if (!s->enc)
 	{
 		wlog_error("session: encoder open failed for the negotiated codec");
 		free(s);
 		return NULL;
 	}
 
-	/* The scheduler and the ClearCodec encoder both stream per-rect, so they need
-	 * the damage tracker. Allocation failure on the ClearCodec-only path falls back
-	 * to full frames; on the scheduler path it is fatal (no full-frame mode). */
-	const int wants_damage =
-	    s->scheduler || (s->enc && wayrdp_encoder_supports_damage(s->enc));
-	if (wants_damage)
+	/* ClearCodec streams only the changed tiles (the experimental damage path);
+	 * allocation failure is non-fatal — fall back to full frames. */
+	if (wayrdp_encoder_supports_damage(s->enc))
 	{
 		s->damage = wayrdp_damage_new(info.width, info.height, WAYRDP_DAMAGE_TILE);
 		s->rects = malloc(sizeof(wayrdp_rect) * WAYRDP_MAX_DAMAGE_RECTS);
 		s->eframes = malloc(sizeof(wayrdp_encoded_frame) * WAYRDP_MAX_DAMAGE_RECTS);
-		s->cmds = malloc(sizeof(wayrdp_sched_cmd) * (WAYRDP_MAX_DAMAGE_RECTS + 1));
-		if (s->damage && s->rects && s->eframes && s->cmds)
+		if (s->damage && s->rects && s->eframes)
 			s->max_rects = WAYRDP_MAX_DAMAGE_RECTS;
-		else if (s->scheduler)
-		{
-			wlog_error("session: damage allocation failed");
-			wayrdp_session_stop(s);
-			return NULL;
-		}
 		else
 		{
 			wayrdp_damage_free(s->damage);
 			free(s->rects);
 			free(s->eframes);
-			free(s->cmds);
 			s->damage = NULL;
 			s->rects = NULL;
 			s->eframes = NULL;
-			s->cmds = NULL;
 			wlog_warn("session: damage tracking unavailable — streaming full frames");
 		}
 	}
 
 	const char* codec_label = codec == WAYRDP_CODEC_AVC420       ? "AVC420 / H.264"
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
-	                          : codec == WAYRDP_CODEC_SCHEDULED
-	                              ? (wayrdp_scheduler_has_avc(s->scheduler)
-	                                     ? "scheduled: ClearCodec + AVC420"
-	                                     : "scheduled: ClearCodec (no AVC backend)")
-	                              : "RemoteFX Progressive";
+	                                                             : "RemoteFX Progressive";
 	wlog_info("session: streaming %dx%d (%s%s) to surface %u", info.width, info.height, codec_label,
 	          s->damage ? ", damage-tracked" : "", surface_id);
 	return s;
@@ -182,74 +159,6 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 	return 0;
 }
 
-/* Scheduler path: classify the changed rects into a mix of ClearCodec and AVC420
- * commands and send them in one frame. Returns 0 sent, 1 nothing to send, <0. */
-static int tick_scheduled(wayrdp_session* s, const uint8_t* bgrx, int stride)
-{
-	/* Note: n may be 0 (no change) — the scheduler still runs so it can emit a
-	 * one-shot "settle" keyframe right after motion stops. It returns 0 commands
-	 * when there is genuinely nothing to send. */
-	const int n = wayrdp_damage_compute(s->damage, bgrx, stride, s->rects, s->max_rects);
-
-	int ncmd = 0;
-	if (wayrdp_scheduler_frame(s->scheduler, bgrx, stride, s->rects, n, s->cmds, s->max_rects + 1,
-	                           &ncmd) != 0)
-	{
-		wlog_error("session: scheduler frame failed");
-		return -1;
-	}
-	if (ncmd == 0)
-		return 1;
-
-	const uint32_t        fid = ++s->frame_id;
-	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
-	if (s->gfx->StartFrame(s->gfx, &start) != CHANNEL_RC_OK)
-	{
-		wlog_error("session: StartFrame failed");
-		return -1;
-	}
-
-	size_t total = 0;
-	int    navc = 0;
-	for (int i = 0; i < ncmd; i++)
-	{
-		const wayrdp_sched_cmd* c = &s->cmds[i];
-		RDPGFX_SURFACE_COMMAND  cmd = {
-			 .surfaceId = s->surface_id,
-			 .codecId = c->codec_id,
-			 .format = PIXEL_FORMAT_BGRX32,
-			 .left = (UINT32)c->rect.x,
-			 .top = (UINT32)c->rect.y,
-			 .right = (UINT32)(c->rect.x + c->rect.w),
-			 .bottom = (UINT32)(c->rect.y + c->rect.h),
-			 .width = (UINT32)c->rect.w,
-			 .height = (UINT32)c->rect.h,
-			 .length = (UINT32)c->length,
-			 .data = (BYTE*)c->data,
-			 .extra = c->extra,
-		};
-		if (s->gfx->SurfaceCommand(s->gfx, &cmd) != CHANNEL_RC_OK)
-		{
-			wlog_error("session: SurfaceCommand failed");
-			return -1;
-		}
-		total += c->length;
-		if (c->codec_id == RDPGFX_CODECID_AVC420)
-			navc++;
-	}
-
-	RDPGFX_END_FRAME_PDU end = { .frameId = fid };
-	if (s->gfx->EndFrame(s->gfx, &end) != CHANNEL_RC_OK)
-	{
-		wlog_error("session: EndFrame failed");
-		return -1;
-	}
-	if (fid % 60 == 0)
-		wlog_info("session: %u frames sent, last ack %u (%d cmds, %d avc, %zu bytes)", fid,
-		          s->last_ack, ncmd, navc, total);
-	return 0;
-}
-
 int wayrdp_session_tick(wayrdp_session* s)
 {
 	/* Flow control: keep at most WAYRDP_MAX_INFLIGHT unacknowledged frames. */
@@ -262,8 +171,6 @@ int wayrdp_session_tick(wayrdp_session* s)
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: no new frame */
 
-	if (s->scheduler)
-		return tick_scheduled(s, bgrx, stride);
 	if (s->damage)
 		return tick_damage(s, bgrx, stride);
 
@@ -316,8 +223,6 @@ void wayrdp_session_stop(wayrdp_session* s)
 	wayrdp_damage_free(s->damage);
 	free(s->rects);
 	free(s->eframes);
-	free(s->cmds);
-	wayrdp_scheduler_close(s->scheduler);
 	wayrdp_encoder_close(s->enc);
 	free(s);
 }
