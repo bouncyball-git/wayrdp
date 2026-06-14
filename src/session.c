@@ -24,6 +24,11 @@ struct wayrdp_session
 	int                  width, height;
 	uint32_t             frame_id;
 	uint32_t             last_ack;
+	/* Until the first frame is actually transmitted, keep forcing the capture to
+	 * deliver a full-surface frame every tick. A pipelined encoder (NVENC) buffers
+	 * several inputs before emitting its first packet, so a single forced frame onto
+	 * an idle screen would get stuck inside the encoder — we must keep feeding it. */
+	int                  need_initial;
 	/* Damage path (ClearCodec): we send only the rects the compositor reports as
 	 * changed (from the capture's VideoDamage). rects != NULL iff this path is on. */
 	wayrdp_rect*          rects;   /* owned scratch for damage rects */
@@ -83,9 +88,10 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	}
 
 	/* The capture only emits frames on compositor damage, so a client connecting
-	 * onto an idle desktop would otherwise see nothing until something moves. Force
-	 * the first grab to deliver a full-surface frame for the initial paint. */
-	wayrdp_capture_request_full(cap);
+	 * onto an idle desktop would otherwise see nothing until something moves. Latch
+	 * "need_initial" so each tick forces a full-surface frame until one is actually
+	 * sent (a pipelined encoder may swallow the first few). */
+	s->need_initial = 1;
 
 	const char* codec_label = codec == WAYRDP_CODEC_AVC420       ? "AVC420 / H.264"
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
@@ -163,25 +169,15 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 	return 0;
 }
 
-int wayrdp_session_tick(wayrdp_session* s)
+/* Full-frame path (AVC420 / Progressive): encode the whole surface and send it as
+ * one SurfaceFrameCommand. Returns 0 sent, 1 no frame this tick (encoder still
+ * buffering), <0 on error. */
+static int tick_full(wayrdp_session* s, const uint8_t* bgrx, int stride)
 {
-	/* Flow control: keep at most WAYRDP_MAX_INFLIGHT unacknowledged frames. */
-	if (s->frame_id - s->last_ack >= WAYRDP_MAX_INFLIGHT)
-		return 1;
-
-	const uint8_t* bgrx = NULL;
-	int            stride = 0;
-	int            rc = wayrdp_capture_grab(s->cap, &bgrx, &stride);
-	if (rc != 0)
-		return rc > 0 ? 1 : -1; /* >0: no new frame */
-
-	if (s->rects)
-		return tick_damage(s, bgrx, stride);
-
 	wayrdp_encoded_frame frame;
-	rc = wayrdp_encoder_frame(s->enc, bgrx, stride, &frame);
+	int                  rc = wayrdp_encoder_frame(s->enc, bgrx, stride, &frame);
 	if (rc != 0)
-		return rc > 0 ? 1 : -1; /* >0: encoder produced no new data */
+		return rc > 0 ? 1 : -1; /* >0: encoder produced no new data (pipeline warmup) */
 
 	const uint32_t fid = ++s->frame_id;
 
@@ -212,6 +208,33 @@ int wayrdp_session_tick(wayrdp_session* s)
 		wlog_info("session: %u frames sent, last ack %u (%u bytes/frame)", fid, s->last_ack,
 		          (unsigned)frame.length);
 	return 0;
+}
+
+int wayrdp_session_tick(wayrdp_session* s)
+{
+	/* Flow control: keep at most WAYRDP_MAX_INFLIGHT unacknowledged frames. */
+	if (s->frame_id - s->last_ack >= WAYRDP_MAX_INFLIGHT)
+		return 1;
+
+	/* Until the initial paint is delivered, force a full-surface frame every tick so
+	 * we keep feeding a pipelined encoder until it emits — and so a client landing on
+	 * an idle desktop gets the current screen rather than a blank one. */
+	if (s->need_initial)
+		wayrdp_capture_request_full(s->cap);
+
+	const uint8_t* bgrx = NULL;
+	int            stride = 0;
+	int            rc = wayrdp_capture_grab(s->cap, &bgrx, &stride);
+	if (rc != 0)
+		return rc > 0 ? 1 : -1; /* >0: no new frame */
+
+	rc = s->rects ? tick_damage(s, bgrx, stride) : tick_full(s, bgrx, stride);
+	if (rc == 0 && s->need_initial)
+	{
+		s->need_initial = 0; /* a frame went out — stop forcing */
+		wlog_info("session: initial full frame delivered");
+	}
+	return rc;
 }
 
 void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id)
