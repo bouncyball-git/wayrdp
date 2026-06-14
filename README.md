@@ -30,8 +30,11 @@ the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
     client), with the **v8.1 caps clamp** that avoids the `0xD06` abort.
   - **ClearCodec** (lossless, pixel-perfect text) via `--codec clear` — a
     from-scratch encoder (FreeRDP ships only a decoder), verified byte-for-byte
-    against FreeRDP's `clear_decompress`. Whole-frame today; the per-region
-    multi-codec scheduler is planned in [docs/MULTICODEC.md](docs/MULTICODEC.md).
+    against FreeRDP's `clear_decompress`.
+  - **`--codec mixed`** — an experimental per-frame ClearCodec/AVC420 region
+    scheduler (lossless text when idle, AVC on motion). See
+    [docs/MULTICODEC.md](docs/MULTICODEC.md). The default (`auto`) is plain
+    full-frame AVC420, which is the fastest and smoothest for interactive use.
 - **Input** via a `uinput` virtual keyboard + absolute pointer, with
   multi-monitor / HiDPI-correct pointer mapping (the device is ranged to the
   whole logical desktop; RDP coords map into the captured output's sub-rect).

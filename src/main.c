@@ -20,6 +20,7 @@
 #include "capture/capture.h"
 #include "encode/clearcodec.h"
 #include "encode/damage.h"
+#include "encode/scheduler.h"
 #include "input/input.h"
 #include "input/pointer.h"
 #endif
@@ -76,14 +77,15 @@ static void usage(const char* argv0)
 	       "monitor)\n"
 	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
 	       "  --h264-encoder ENC   AVC420 backend: auto|nvenc|vaapi|x264 (default: auto)\n"
-	       "  --codec CODEC        auto|clear — 'clear' forces lossless ClearCodec\n"
-	       "                       (pixel-perfect text; larger on photo/video content)\n"
+	       "  --codec CODEC        auto|clear|mixed (default auto = full-frame AVC420/H.264,\n"
+	       "                       fast+smooth; clear = lossless ClearCodec; mixed = scheduler)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
 	       "  --clearcodec-test  Round-trip the ClearCodec encoder vs FreeRDP's decoder, exit\n"
 	       "  --damage-test      Unit-test the tile-diff damage tracker, exit\n"
+	       "  --scheduler-test   Unit-test the ClearCodec+AVC420 region scheduler, exit\n"
 #endif
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
@@ -403,6 +405,97 @@ static int run_clearcodec_test(void)
 	return n_fail;
 }
 
+/* Exercise the region scheduler's per-frame codec choice: a small-damage frame
+ * goes entirely to ClearCodec (lossless, contiguous seqNumbers, round-trips
+ * through FreeRDP's decoder); a large-damage (motion) frame becomes one
+ * full-surface AVC420 command. No within-frame mixing, no sparse AVC regions. */
+static int run_scheduler_test(void)
+{
+	/* 1024x512 = 16x8 tiles of 64 (128 tiles). SCHED_MOTION_PCT is 1% ≈ 1.3 tiles. */
+	const int w = 1024, h = 512, stride = w * 4;
+	uint8_t*  buf = malloc((size_t)stride * h);
+	int       n_fail = 0;
+	memset(buf, 0x30, (size_t)stride * h); /* solid → ClearCodec-friendly */
+
+	/* Force x264: NVENC/VAAPI probing leaks inside the GPU drivers under ASan, and
+	 * x264 exercises the same full-frame AVC path. */
+	wayrdp_scheduler* s = wayrdp_scheduler_open(w, h, 0, WAYRDP_H264_X264);
+	const int         has_avc = s && wayrdp_scheduler_has_avc(s);
+	wayrdp_sched_cmd  cmds[40];
+	int               ncmd = 0;
+	CLEAR_CONTEXT*    dctx = clear_context_new(FALSE);
+	uint8_t*          dec = malloc(64 * 64 * 4);
+
+#define CHECK(cond, desc)                                                      \
+	do                                                                         \
+	{                                                                          \
+		bool _r = (cond);                                                      \
+		printf("  [%s] %s\n", _r ? "ok  " : "FAIL", desc);                     \
+		if (!_r)                                                               \
+			n_fail++;                                                          \
+	} while (0)
+
+	printf("  (H.264 backend %savailable)\n", has_avc ? "" : "NOT ");
+
+	/* Small damage: 1 tile (~0.8% < 1%) → ClearCodec. */
+	const wayrdp_rect few[1] = { { 0, 0, 64, 64 } };
+	int               seq_ok = 1, all_clear = 1, expect_seq = 0;
+	if (!s || !buf || wayrdp_scheduler_frame(s, buf, stride, few, 1, cmds, 8, &ncmd) != 0)
+		n_fail++;
+	for (int i = 0; i < ncmd; i++)
+	{
+		if (cmds[i].codec_id != RDPGFX_CODECID_CLEARCODEC)
+		{
+			all_clear = 0;
+			continue;
+		}
+		if (cmds[i].data[1] != (uint8_t)expect_seq++)
+			seq_ok = 0;
+		if (clear_decompress(dctx, cmds[i].data, (UINT32)cmds[i].length, 64, 64, dec,
+		                     PIXEL_FORMAT_BGRX32, 64 * 4, 0, 0, 64, 64, NULL) != 0)
+			seq_ok = 0;
+	}
+	CHECK(ncmd == 1 && all_clear, "small-damage frame → all ClearCodec");
+	CHECK(seq_ok, "ClearCodec cmds: contiguous seq + decode OK");
+
+	/* Large damage: 12 tiles (~9.4% > 5%) → one full-surface AVC420 command. */
+	wayrdp_rect many[12];
+	for (int i = 0; i < 12; i++)
+		many[i] = (wayrdp_rect){ i * 64, 0, 64, 64 };
+	if (wayrdp_scheduler_frame(s, buf, stride, many, 12, cmds, 16, &ncmd) != 0)
+		n_fail++;
+	if (has_avc)
+		CHECK(ncmd == 1 && cmds[0].codec_id == RDPGFX_CODECID_AVC420 && cmds[0].rect.w == w &&
+		          cmds[0].rect.h == h,
+		      "large-damage frame → one full-surface AVC420");
+	else
+		CHECK(ncmd == 12, "no H.264: large-damage frame stays ClearCodec");
+
+	if (has_avc)
+	{
+		/* Motion just stopped: a small-damage frame produces one clean settle
+		 * keyframe (full AVC), so the final image is complete. */
+		if (wayrdp_scheduler_frame(s, buf, stride, few, 1, cmds, 8, &ncmd) != 0)
+			n_fail++;
+		CHECK(ncmd == 1 && cmds[0].codec_id == RDPGFX_CODECID_AVC420,
+		      "settle after motion → one full-surface AVC keyframe");
+		/* Settled now: the next small change goes back to lossless ClearCodec. */
+		if (wayrdp_scheduler_frame(s, buf, stride, few, 1, cmds, 8, &ncmd) != 0)
+			n_fail++;
+		CHECK(ncmd == 1 && cmds[0].codec_id == RDPGFX_CODECID_CLEARCODEC,
+		      "after settle → ClearCodec for tiny changes");
+	}
+#undef CHECK
+
+	if (dctx)
+		clear_context_free(dctx);
+	wayrdp_scheduler_close(s);
+	free(dec);
+	free(buf);
+	printf("scheduler-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
+	return n_fail;
+}
+
 /* Unit-test the damage tracker: dirty-tile detection, prev-frame update, and
  * row-run rectangle coalescing on a 256x128 surface (4x2 tiles of 64). */
 static void dt_set(uint8_t* b, int stride, int x, int y, uint8_t v)
@@ -473,6 +566,8 @@ static int run_damage_test(void)
 	      "two non-adjacent tiles -> 2 rects");
 	CHECK(!dt_covers(rects, n, 80, 10), "gap tile between them is not sent");
 
+	(void)wayrdp_damage_compute(d, buf, stride, rects, 96); /* settle to clean */
+
 	wayrdp_damage_reset(d);
 	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
 	CHECK(n > 0 && dt_covers(rects, n, 0, 0) && dt_covers(rects, n, 255, 127),
@@ -517,6 +612,7 @@ int main(int argc, char** argv)
 		OPT_AUTH_TEST,
 		OPT_CLEARCODEC_TEST,
 		OPT_DAMAGE_TEST,
+		OPT_SCHEDULER_TEST,
 		OPT_ALLOW_USER,
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
@@ -551,6 +647,7 @@ int main(int argc, char** argv)
 		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
 		{ "clearcodec-test", no_argument, NULL, OPT_CLEARCODEC_TEST },
 		{ "damage-test", no_argument, NULL, OPT_DAMAGE_TEST },
+		{ "scheduler-test", no_argument, NULL, OPT_SCHEDULER_TEST },
 #endif
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
@@ -655,6 +752,8 @@ int main(int argc, char** argv)
 				return run_clearcodec_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 			case OPT_DAMAGE_TEST:
 				return run_damage_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+			case OPT_SCHEDULER_TEST:
+				return run_scheduler_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);

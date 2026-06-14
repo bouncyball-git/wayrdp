@@ -21,8 +21,13 @@
 #include "session.h"
 
 /* Idle poll cadence; while streaming we poll at the frame interval instead. */
-#define WAYRDP_PEER_POLL_MS  200
-#define WAYRDP_FRAME_POLL_MS 15 /* ~up to 60fps, capped by capture + encode */
+#define WAYRDP_PEER_POLL_MS 200
+/* Streaming poll fallback. The loop is normally woken by frame-acknowledge events,
+ * so this is the worst-case wait before we notice a new capture frame between acks
+ * (e.g. the first change after a pause). ~8ms ≈ half a 60fps frame, so a capture
+ * frame is picked up within half a frame instead of a whole one; it does not raise
+ * the frame rate (capture/encode bound), only trims latency. */
+#define WAYRDP_FRAME_POLL_MS 8
 
 static BOOL peer_context_new(freerdp_peer* client, rdpContext* ctx)
 {

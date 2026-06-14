@@ -34,6 +34,12 @@ struct wayrdp_h264
 	/* Stable single-region metablock (no per-frame alloc; never free_h264_metablock'd). */
 	RECTANGLE_16              region;
 	RDPGFX_H264_QUANT_QUALITY qq;
+
+	/* Multi-region metablock for the scheduler's partial AVC updates: the H.264
+	 * frame is always full-surface, but only these rects are advertised for blit. */
+	RECTANGLE_16*              regions;
+	RDPGFX_H264_QUANT_QUALITY* qqs;
+	int                        regions_cap;
 };
 
 /* Backend candidates in preference order. Each is (ffmpeg encoder name, is_vaapi). */
@@ -222,8 +228,11 @@ wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps, wayrdp_h2
 	return h264_try_open(width, height, bitrate_kbps, enc);
 }
 
-int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
-                      RDPGFX_AVC420_BITMAP_STREAM* out)
+/* Encode one full-surface BGRx frame to an H.264 packet (h->pkt). `force_key`
+ * requests an IDR keyframe (used when AVC resumes after a gap, so a P-frame never
+ * references a frame the client may not have). Returns 0 with h->have_pkt set, 1 if
+ * the encoder needs more input first, <0 on error. */
+static int h264_encode(wayrdp_h264* h, const uint8_t* bgrx, int stride, int force_key)
 {
 	if (h->have_pkt)
 	{
@@ -246,6 +255,7 @@ int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
 		frame = h->hw;
 	}
 	frame->pts = h->pts++;
+	frame->pict_type = force_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
 
 	if (avcodec_send_frame(h->enc, frame) < 0)
 		return -1;
@@ -255,6 +265,15 @@ int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
 	if (r < 0)
 		return -1;
 	h->have_pkt = true;
+	return 0;
+}
+
+int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
+                      RDPGFX_AVC420_BITMAP_STREAM* out)
+{
+	int rc = h264_encode(h, bgrx, stride, 0);
+	if (rc != 0)
+		return rc;
 
 	/* Single full-frame region; qp is informational for the client. */
 	h->region = (RECTANGLE_16){ .left = 0, .top = 0, .right = (UINT16)h->width,
@@ -267,6 +286,50 @@ int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
 	out->meta.numRegionRects = 1;
 	out->meta.regionRects = &h->region;
 	out->meta.quantQualityVals = &h->qq;
+	return 0;
+}
+
+int wayrdp_h264_frame_regions(wayrdp_h264* h, const uint8_t* bgrx, int stride,
+                              const wayrdp_rect* rects, int n, int force_key,
+                              RDPGFX_AVC420_BITMAP_STREAM* out)
+{
+	if (n <= 0)
+		return -1;
+	if (n > h->regions_cap)
+	{
+		RECTANGLE_16*              rr = realloc(h->regions, (size_t)n * sizeof(*rr));
+		RDPGFX_H264_QUANT_QUALITY* qq = realloc(h->qqs, (size_t)n * sizeof(*qq));
+		if (!rr || !qq)
+		{
+			free(rr);
+			free(qq);
+			return -1;
+		}
+		h->regions = rr;
+		h->qqs = qq;
+		h->regions_cap = n;
+	}
+
+	int rc = h264_encode(h, bgrx, stride, force_key);
+	if (rc != 0)
+		return rc;
+
+	/* The H.264 image is the full surface; advertise only the AVC rects for blit. */
+	for (int i = 0; i < n; i++)
+	{
+		h->regions[i] = (RECTANGLE_16){ .left = (UINT16)rects[i].x,
+			                            .top = (UINT16)rects[i].y,
+			                            .right = (UINT16)(rects[i].x + rects[i].w),
+			                            .bottom = (UINT16)(rects[i].y + rects[i].h) };
+		h->qqs[i] = (RDPGFX_H264_QUANT_QUALITY){ .qp = 22, .r = 0, .p = 0, .qualityVal = 0 };
+	}
+
+	memset(out, 0, sizeof(*out));
+	out->data = h->pkt->data;
+	out->length = (UINT32)h->pkt->size;
+	out->meta.numRegionRects = (UINT32)n;
+	out->meta.regionRects = h->regions;
+	out->meta.quantQualityVals = h->qqs;
 	return 0;
 }
 
@@ -284,5 +347,7 @@ void wayrdp_h264_close(wayrdp_h264* h)
 		avcodec_free_context(&h->enc);
 	av_buffer_unref(&h->hw_frames);
 	av_buffer_unref(&h->hw_device);
+	free(h->regions);
+	free(h->qqs);
 	free(h);
 }

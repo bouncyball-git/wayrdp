@@ -50,6 +50,15 @@ typedef struct
 int wayrdp_clearcodec_frame_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
                                   const wayrdp_rect* rects, int n, wayrdp_cc_out* out);
 
+/* Two-phase variant for the region scheduler: encode_rects produces the wire
+ * bytes for all rects with the seqNumber byte left 0 (no seq consumed); then for
+ * each rect actually sent as ClearCodec, in send order, call seq_stamp(idx) to
+ * write the next seqNumber into out[idx]. Rects routed to AVC are simply not
+ * stamped, so the ClearCodec seqNumber stays contiguous over sent commands. */
+int wayrdp_clearcodec_encode_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
+                                   const wayrdp_rect* rects, int n, wayrdp_cc_out* out);
+void wayrdp_clearcodec_seq_stamp(wayrdp_clearcodec* c, int idx);
+
 void wayrdp_clearcodec_close(wayrdp_clearcodec* c);
 
 #endif /* WAYRDP_CLEARCODEC_H */

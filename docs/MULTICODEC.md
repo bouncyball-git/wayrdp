@@ -96,11 +96,31 @@ grab BGRx ──► damage ──► classify ──► merge ──► emit (on
   and a **per-rect worker pool** (large frames encode rects in parallel; seq
   stamped in send order). Tests: `--damage-test`, `--clearcodec-test` (incl. a
   parallel multi-rect round-trip).
-- **P2b.** Classifier + two-codec multiplex (Clear text rects + AVC partial
-  metablock). The core feature.
+- **P2b — done.** The region scheduler (`encode/scheduler.c`): per-rect classify
+  by ClearCodec bytes/pixel (flat/text → ClearCodec lossless, busy → AVC420),
+  composited in one frame on a confirmed 10.x surface. AVC rects share one
+  full-surface H.264 frame whose metablock advertises only those rects
+  (`wayrdp_h264_frame_regions`); ClearCodec seqNumbers are stamped only for the
+  rects actually sent (`encode_rects` + `seq_stamp`). A **whole-frame-AVC fast
+  path** routes frames whose damage exceeds ~40% of the surface (window drag /
+  scroll) to one cheap H.264 frame instead of many large ClearCodec rects.
+  Default codec when AVC is available; `--codec clear` / `--codec avc` force a
+  single codec. Test: `--scheduler-test`. Validated live on mstsc (negotiates
+  v10.x, mixes Clear+AVC, stays responsive).
+  Known limit: flat content painted by AVC during a large-motion frame stays
+  slightly lossy until it next changes (a post-drag cleanup pass is future work).
 - **P2c.** ClearCodec glyph cache (repeated-tile `GLYPH_HIT`).
 - **P2d.** Tuning (tile size, threshold, hysteresis, rect caps) + mstsc
   validation.
+
+## Prior art
+
+How the mature open-source RDP servers (KRdp, GNOME Remote Desktop, Weston, FreeRDP
+shadow) and lamco/IronRDP handle this exact problem — and why wayrdp defaults to
+full-frame AVC420 instead of per-region mixing — is surveyed in
+[RDP-SERVER-SURVEY.md](RDP-SERVER-SURVEY.md). Short version: **all of them pick one
+codec per frame; none ships a ClearCodec encoder or per-region mixing.** Per-region
+mixing exists only in Microsoft's closed-source Azure "mixed-mode".
 
 ## Reference
 

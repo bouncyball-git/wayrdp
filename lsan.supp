@@ -10,3 +10,12 @@ leak:pw_context_new
 leak:pw_context_load_module
 leak:pw_conf_section_for_each
 leak:pw_context_parse_conf_section
+
+# The H.264 backend probe tries NVENC/VAAPI before falling back to x264; the
+# NVIDIA/CUDA/VAAPI drivers leak one-time globals during their own init that we
+# can't free. Third-party, bounded, not per-frame. (Release builds use NVENC.)
+leak:libcuda
+leak:libnvidia
+leak:nvidia_drv_video
+leak:vaInitialize
+leak:libva

@@ -25,7 +25,10 @@ wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s)
 	if (s && (strcmp(s, "clear") == 0 || strcmp(s, "clearcodec") == 0 ||
 	          strcmp(s, "lossless") == 0))
 		return WAYRDP_CODEC_PREF_CLEAR;
-	return WAYRDP_CODEC_PREF_AUTO;
+	if (s && (strcmp(s, "mixed") == 0 || strcmp(s, "scheduler") == 0 ||
+	          strcmp(s, "scheduled") == 0))
+		return WAYRDP_CODEC_PREF_MIXED;
+	return WAYRDP_CODEC_PREF_AUTO; /* incl. "auto" and "avc": full-frame AVC420 */
 }
 
 /* Dispatches the public encoder interface to the per-codec implementations

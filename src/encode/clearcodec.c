@@ -315,8 +315,8 @@ static int cc_pool_prepare(wayrdp_clearcodec* c, const wayrdp_rect* rects, int n
 	return 0;
 }
 
-int wayrdp_clearcodec_frame_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
-                                  const wayrdp_rect* rects, int n, wayrdp_cc_out* out)
+int wayrdp_clearcodec_encode_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
+                                   const wayrdp_rect* rects, int n, wayrdp_cc_out* out)
 {
 	if (n <= 0)
 		return -1;
@@ -367,14 +367,34 @@ int wayrdp_clearcodec_frame_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int
 			pthread_join(tids[t], NULL);
 	}
 
-	/* Stamp seqNumbers in send (rect) order and publish the outputs. */
+	/* Publish the outputs. seqNumber bytes are left 0; the caller stamps them in
+	 * send order via wayrdp_clearcodec_seq_stamp (the scheduler stamps only the
+	 * rects it actually sends as ClearCodec). */
 	for (int i = 0; i < n; i++)
 	{
-		c->rb[i][1] = c->seq;
-		c->seq = (uint8_t)((c->seq + 1) & 0xFF);
 		out[i].data = c->rb[i];
 		out[i].length = c->rb_len[i];
 	}
+	return 0;
+}
+
+void wayrdp_clearcodec_seq_stamp(wayrdp_clearcodec* c, int idx)
+{
+	if (idx >= 0 && idx < c->rb_n && c->rb[idx])
+	{
+		c->rb[idx][1] = c->seq;
+		c->seq = (uint8_t)((c->seq + 1) & 0xFF);
+	}
+}
+
+int wayrdp_clearcodec_frame_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
+                                  const wayrdp_rect* rects, int n, wayrdp_cc_out* out)
+{
+	const int rc = wayrdp_clearcodec_encode_rects(c, bgrx, stride, rects, n, out);
+	if (rc != 0)
+		return rc;
+	for (int i = 0; i < n; i++)
+		wayrdp_clearcodec_seq_stamp(c, i);
 	return 0;
 }
 
