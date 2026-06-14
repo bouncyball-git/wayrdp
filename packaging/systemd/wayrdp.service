@@ -1,0 +1,19 @@
+# wayrdp systemd *user* service — install to ~/.config/systemd/user/wayrdp.service
+# (or /usr/lib/systemd/user/) and enable with:  systemctl --user enable --now wayrdp
+#
+# It runs inside the user's graphical session so it inherits WAYLAND_DISPLAY,
+# DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR (KDE/GNOME import these into the
+# user manager). install.sh rewrites ExecStart for the chosen PREFIX.
+[Unit]
+Description=wayrdp — Wayland-native, single-session RDP server
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wayrdp
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -4,15 +4,20 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "config.h"
+#include "log.h"
+#include "server.h"
+
+#ifdef WAYRDP_DIAGNOSTICS
 #include "auth.h"
 #include "capture/capture.h"
 #include "input/input.h"
 #include "input/pointer.h"
-#include "log.h"
-#include "server.h"
+#endif
 
 #define WAYRDP_VERSION      "0.1.0-dev"
 #define WAYRDP_DEFAULT_PORT 3389
@@ -32,6 +37,7 @@ static void usage(const char* argv0)
 	       "Usage: %s [options]\n"
 	       "\n"
 	       "Options:\n"
+	       "  --config FILE      Config file (default: ~/.config/wayrdp/wayrdp.conf; CLI overrides)\n"
 	       "  --bind ADDR        Listen address (default: all interfaces)\n"
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
@@ -43,12 +49,19 @@ static void usage(const char* argv0)
 	       "  --no-lock          Don't lock the desktop on disconnect (default: lock it)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
+#ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
+	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
+#endif
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
 	       argv0, WAYRDP_DEFAULT_PORT);
 }
+
+#ifdef WAYRDP_DIAGNOSTICS
+/* Diagnostic subcommands (--capture-test/--input-test/--auth-test). Compiled in
+ * only when WAYRDP_DIAGNOSTICS is set (dev builds); stripped from release. */
 
 /* Grab `frames` frames from the live session and write the last one to
  * capture-test.ppm. Verifies the Phase 3 capture path end to end. */
@@ -208,6 +221,7 @@ static int run_input_test(void)
 	wayrdp_input_close(in);
 	return 0;
 }
+#endif /* WAYRDP_DIAGNOSTICS */
 
 int main(int argc, char** argv)
 {
@@ -221,8 +235,10 @@ int main(int argc, char** argv)
 	};
 
 	const char* token_path = NULL;
-	int         capture_test = 0;
-	int         input_test = 0;
+#ifdef WAYRDP_DIAGNOSTICS
+	int capture_test = 0;
+	int input_test = 0;
+#endif
 
 	/* Allowlist accumulated from --allow-user (NULL-terminated). */
 	const char* allow[32] = { 0 };
@@ -231,6 +247,7 @@ int main(int argc, char** argv)
 	enum
 	{
 		OPT_TOKEN = 256,
+		OPT_CONFIG,
 		OPT_CAPTURE_TEST,
 		OPT_INPUT_TEST,
 		OPT_AUTH_TEST,
@@ -244,6 +261,7 @@ int main(int argc, char** argv)
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
 		{ "port", required_argument, NULL, 'p' },
+		{ "config", required_argument, NULL, OPT_CONFIG },
 		{ "token", required_argument, NULL, OPT_TOKEN },
 		{ "allow-user", required_argument, NULL, OPT_ALLOW_USER },
 		{ "pam-service", required_argument, NULL, OPT_PAM_SERVICE },
@@ -251,13 +269,41 @@ int main(int argc, char** argv)
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "no-lock", no_argument, NULL, OPT_NO_LOCK },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
+#ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
 		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
+#endif
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 },
 	};
+
+	/* Load the config file first so CLI args (parsed below) override it. The path
+	 * comes from --config, else the default under XDG config. */
+	const char* config_path = NULL;
+	for (int i = 1; i < argc; i++)
+	{
+		if (strcmp(argv[i], "--config") == 0 && i + 1 < argc)
+			config_path = argv[i + 1];
+		else if (strncmp(argv[i], "--config=", 9) == 0)
+			config_path = argv[i] + 9;
+	}
+	char config_buf[1024];
+	if (!config_path)
+	{
+		const char* xdg = getenv("XDG_CONFIG_HOME");
+		const char* home = getenv("HOME");
+		if (xdg && *xdg)
+			snprintf(config_buf, sizeof(config_buf), "%s/wayrdp/wayrdp.conf", xdg);
+		else if (home && *home)
+			snprintf(config_buf, sizeof(config_buf), "%s/.config/wayrdp/wayrdp.conf", home);
+		else
+			config_buf[0] = '\0';
+		config_path = config_buf;
+	}
+	if (*config_path)
+		wayrdp_config_load(config_path, &cfg, allow, sizeof(allow) / sizeof(allow[0]), &allow_n);
 
 	int c;
 	while ((c = getopt_long(argc, argv, "b:p:Vh", opts, NULL)) != -1)
@@ -279,6 +325,8 @@ int main(int argc, char** argv)
 				cfg.port = (int)v;
 				break;
 			}
+			case OPT_CONFIG:
+				break; /* handled in the pre-scan before getopt */
 			case OPT_TOKEN:
 				token_path = optarg;
 				break;
@@ -301,6 +349,7 @@ int main(int argc, char** argv)
 			case OPT_NTLM_SAM:
 				cfg.ntlm_sam = optarg;
 				break;
+#ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
 				break;
@@ -309,6 +358,7 @@ int main(int argc, char** argv)
 				break;
 			case OPT_AUTH_TEST:
 				return run_auth_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+#endif
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);
 				return EXIT_SUCCESS;
@@ -321,8 +371,11 @@ int main(int argc, char** argv)
 		}
 	}
 
-	/* Default restore-token path under XDG config. */
+	/* Restore-token path: --token (CLI) wins, else the config file's value, else
+	 * the default under XDG config. */
 	char token_buf[1024];
+	if (!token_path)
+		token_path = cfg.token_path; /* from config file (may be NULL) */
 	if (!token_path)
 	{
 		const char* xdg = getenv("XDG_CONFIG_HOME");
@@ -353,10 +406,12 @@ int main(int argc, char** argv)
 
 	wlog_info("wayrdp %s starting", WAYRDP_VERSION);
 
+#ifdef WAYRDP_DIAGNOSTICS
 	if (capture_test)
 		return run_capture_test(token_path, 30) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 	if (input_test)
 		return run_input_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+#endif
 
 	cfg.token_path = token_path;
 	int rc = wayrdp_server_run(&cfg);

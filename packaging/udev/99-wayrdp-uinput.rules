@@ -1,0 +1,7 @@
+# Allow the 'input' group read/write access to /dev/uinput so wayrdp can inject
+# keyboard/pointer events without running as root.
+#
+# Install to /etc/udev/rules.d/99-wayrdp-uinput.rules, then add your user to the
+# input group (usermod -aG input <user>) and re-login. static_node= applies the
+# permissions even though uinput is a statically-created device node.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"

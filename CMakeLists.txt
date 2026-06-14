@@ -10,8 +10,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(WAYRDP_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(WAYRDP_DIAGNOSTICS "Compile the --capture-test/--input-test/--auth-test diagnostic modes" ON)
 
 add_compile_options(-Wall -Wextra)
+
+if(WAYRDP_DIAGNOSTICS)
+	add_compile_definitions(WAYRDP_DIAGNOSTICS)
+endif()
 
 if(WAYRDP_SANITIZE)
 	add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
@@ -43,6 +48,7 @@ add_executable(wayrdp
 	src/gfx.c
 	src/session.c
 	src/auth.c
+	src/config.c
 	src/capture/capture.c
 	src/capture/portal.c
 	src/capture/pipewire.c
