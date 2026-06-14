@@ -20,6 +20,11 @@ typedef struct wayrdp_h264 wayrdp_h264;
  * confirmed codec never diverges from what the session can stream. */
 bool wayrdp_h264_available(int width, int height, wayrdp_h264_encoder enc);
 
+/* Pay the encoder's one-time, mostly process-global init cost (HW driver/context/
+ * JIT, triggered by the first encode) up front at startup, so the first client's
+ * connect doesn't stall on it. Best-effort: silently does nothing if open fails. */
+void wayrdp_h264_prewarm(int width, int height, wayrdp_h264_encoder enc);
+
 /* Open an H.264 encoder. bitrate_kbps <= 0 selects an automatic, resolution-
  * scaled bitrate; `enc` selects the backend (AUTO tries NVENC → VAAPI → x264).
  * Returns NULL if no backend could be opened. */

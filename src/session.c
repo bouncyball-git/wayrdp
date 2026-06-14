@@ -24,6 +24,7 @@ struct wayrdp_session
 	int                  width, height;
 	uint32_t             frame_id;
 	uint32_t             last_ack;
+	uint32_t             start_ms; /* session_start wall time, for first-paint latency */
 	/* Until the first frame is actually transmitted, keep forcing the capture to
 	 * deliver a full-surface frame every tick. A pipelined encoder (NVENC) buffers
 	 * several inputs before emitting its first packet, so a single forced frame onto
@@ -58,6 +59,7 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	s->surface_id = surface_id;
 	s->width = info.width;
 	s->height = info.height;
+	s->start_ms = now_ms();
 
 	/* gfx already CONFIRMED `codec`, so failing to open it would diverge from what
 	 * the client expects — fail the session cleanly instead. */
@@ -232,7 +234,8 @@ int wayrdp_session_tick(wayrdp_session* s)
 	if (rc == 0 && s->need_initial)
 	{
 		s->need_initial = 0; /* a frame went out — stop forcing */
-		wlog_info("session: initial full frame delivered");
+		wlog_info("session: initial full frame delivered (%u ms after session start)",
+		          now_ms() - s->start_ms);
 	}
 	return rc;
 }

@@ -142,11 +142,14 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 		if (cfg->codec_pref == WAYRDP_CODEC_PREF_CLEAR)
 			wlog_info("encode: ClearCodec (lossless) forced at %dx%d", ci.width, ci.height);
 		else
+		{
+			bool avc = wayrdp_h264_available(ci.width, ci.height, cfg->h264_encoder);
 			wlog_info("encode: AVC420/H.264 %s at %dx%d; RemoteFX Progressive available",
-			          wayrdp_h264_available(ci.width, ci.height, cfg->h264_encoder)
-			              ? "available"
-			              : "unavailable (Progressive only)",
-			          ci.width, ci.height);
+			          avc ? "available" : "unavailable (Progressive only)", ci.width, ci.height);
+			/* Pay the HW encoder's lazy first-encode init now (off the connect path). */
+			if (avc)
+				wayrdp_h264_prewarm(ci.width, ci.height, cfg->h264_encoder);
+		}
 	}
 
 	listener = freerdp_listener_new();

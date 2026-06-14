@@ -208,11 +208,27 @@ bool wayrdp_h264_available(int width, int height, wayrdp_h264_encoder enc)
 {
 	if (width <= 0 || height <= 0)
 		return false;
+
+	/* The only reliable availability test is to open a real encoder, but that probe
+	 * (NVENC session init) costs ~100-300ms and runs in-band during GFX caps
+	 * negotiation. The result is fixed for a given (size, backend) over the server's
+	 * lifetime, so memoize it — otherwise every connection opens NVENC twice (once
+	 * here, once for the actual session) and the client's initial black screen drags.
+	 * Single capture geometry + single-threaded probe path make a plain static safe. */
+	static int                 cached = -1; /* -1 unknown, 0 no, 1 yes */
+	static int                 c_w, c_h;
+	static wayrdp_h264_encoder c_enc;
+	if (cached >= 0 && width == c_w && height == c_h && enc == c_enc)
+		return cached != 0;
+
 	struct wayrdp_h264* h = h264_try_open(width, height, 0, enc);
-	if (!h)
-		return false;
-	wayrdp_h264_close(h);
-	return true;
+	if (h)
+		wayrdp_h264_close(h);
+	cached = h ? 1 : 0;
+	c_w = width;
+	c_h = height;
+	c_enc = enc;
+	return cached != 0;
 }
 
 wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps, wayrdp_h264_encoder enc)
@@ -278,6 +294,32 @@ int wayrdp_h264_frame(wayrdp_h264* h, const uint8_t* bgrx, int stride,
 	out->meta.regionRects = &h->region;
 	out->meta.quantQualityVals = &h->qq;
 	return 0;
+}
+
+void wayrdp_h264_prewarm(int width, int height, wayrdp_h264_encoder enc)
+{
+	/* NVENC (and other HW backends) defer the expensive part of session init —
+	 * driver module load, CUDA context, kernel JIT — to the FIRST encode rather than
+	 * avcodec_open2. Much of that cost is process-global, so paying it once here at
+	 * startup (a throwaway encode of a black frame) takes it off the critical path of
+	 * the first client connect, where it otherwise shows as a ~300ms black screen. */
+	if (width <= 0 || height <= 0)
+		return;
+	struct wayrdp_h264* h = h264_try_open(width, height, 0, enc);
+	if (!h)
+		return;
+
+	const int stride = width * 4;
+	uint8_t*  black = calloc((size_t)stride * height, 1);
+	if (black)
+	{
+		/* Feed frames until the encoder emits its first packet (drives the lazy
+		 * init to completion), capped so a backend that never outputs can't hang. */
+		for (int i = 0; i < 16 && h264_encode(h, black, stride) > 0; i++)
+			;
+		free(black);
+	}
+	wayrdp_h264_close(h);
 }
 
 void wayrdp_h264_close(wayrdp_h264* h)
