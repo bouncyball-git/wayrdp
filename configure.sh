@@ -51,7 +51,21 @@ for m in $MODES; do
 	configure_one "$m"
 done
 
+# Point the root compile_commands.json at a configured build so clangd works.
+# Prefer a diagnostics-on build (clangd then sees all code, incl. the test modes);
+# skip fuzz (its DB only covers the parser harnesses).
+for pref in debug asan lsan release; do
+	case " $MODES " in
+		*" $pref "*)
+			if [ -f "build/$pref/compile_commands.json" ]; then
+				ln -sf "build/$pref/compile_commands.json" compile_commands.json
+				break
+			fi ;;
+	esac
+done
+
 echo
 for m in $MODES; do
 	echo "Configured build/$m/  (build with: cmake --build build/$m -j)"
 done
+[ -L compile_commands.json ] && echo "clangd: compile_commands.json -> $(readlink compile_commands.json)"
