@@ -77,6 +77,11 @@ int wayrdp_capture_damage(wayrdp_capture* c, wayrdp_rect* out, int max, int* ful
 	return wayrdp_pw_damage(c->pw, out, max, full);
 }
 
+void wayrdp_capture_request_full(wayrdp_capture* c)
+{
+	wayrdp_pw_request_full(c->pw);
+}
+
 void wayrdp_capture_close(wayrdp_capture* c)
 {
 	if (!c)

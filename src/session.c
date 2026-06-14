@@ -82,6 +82,11 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 		}
 	}
 
+	/* The capture only emits frames on compositor damage, so a client connecting
+	 * onto an idle desktop would otherwise see nothing until something moves. Force
+	 * the first grab to deliver a full-surface frame for the initial paint. */
+	wayrdp_capture_request_full(cap);
+
 	const char* codec_label = codec == WAYRDP_CODEC_AVC420       ? "AVC420 / H.264"
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
 	                                                             : "RemoteFX Progressive";

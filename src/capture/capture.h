@@ -24,6 +24,9 @@ int             wayrdp_capture_grab(wayrdp_capture* cap, const uint8_t** bgrx, i
 /* Compositor damage rects for the most recent grab (out[0..n)); *full means
  * repaint the whole surface. Call right after a 0-return grab. */
 int  wayrdp_capture_damage(wayrdp_capture* cap, wayrdp_rect* out, int max, int* full);
+/* Force the next grab to deliver a full-surface frame (e.g. a new client connecting
+ * onto an idle screen), so the first paint isn't gated on compositor damage. */
+void wayrdp_capture_request_full(wayrdp_capture* cap);
 void wayrdp_capture_close(wayrdp_capture* cap);
 
 #endif /* WAYRDP_CAPTURE_H */

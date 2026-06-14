@@ -42,6 +42,9 @@ struct wayrdp_pw
 
 	uint64_t seq;           /* bumped on every new frame */
 	uint64_t last_grab_seq; /* seq of the last frame returned by grab() */
+	int      force_full;    /* one-shot: next grab returns the current buffer as a
+	                         * full-surface frame even if seq is unchanged (a new
+	                         * consumer connecting onto an idle, undamaged screen). */
 
 	/* Compositor damage (SPA_META_VideoDamage) accumulated across buffers since the
 	 * last grab — so a consumer that skips intermediate buffers under flow control
@@ -393,7 +396,7 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 	{
 		rc = -1;
 	}
-	else if (!c->have_frame || c->seq == c->last_grab_seq)
+	else if (!c->have_frame || (c->seq == c->last_grab_seq && !c->force_full))
 	{
 		rc = 1; /* no frame, or no new frame since the last grab */
 	}
@@ -406,6 +409,13 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 		c->hold_idx = c->ready_idx;
 		*bgrx = c->buf[c->hold_idx];
 		*stride = c->ready_stride;
+		/* A forced grab repaints the whole surface (the seq may be unchanged, so
+		 * the accumulated damage doesn't describe what the new consumer needs). */
+		if (c->force_full)
+		{
+			c->dmg_full = 1;
+			c->force_full = 0;
+		}
 		/* Snapshot the damage accumulated since the last grab, then reset it. */
 		c->grab_dmg_full = c->dmg_full;
 		c->grab_dmg_n = c->dmg_n;
@@ -417,6 +427,13 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 	}
 	pthread_mutex_unlock(&c->mu);
 	return rc;
+}
+
+void wayrdp_pw_request_full(struct wayrdp_pw* c)
+{
+	pthread_mutex_lock(&c->mu);
+	c->force_full = 1;
+	pthread_mutex_unlock(&c->mu);
 }
 
 int wayrdp_pw_damage(struct wayrdp_pw* c, wayrdp_rect* out, int max, int* full)
