@@ -6,6 +6,8 @@
 
 #include <freerdp/channels/rdpgfx.h>
 
+#include "damage.h" /* wayrdp_rect */
+
 /* Encode subsystem. Several codecs share one interface (docs/PLAN.md §6, §7):
  *  - RemoteFX Progressive (RDPGFX 0x0009) for clients that disable AVC (mobile).
  *  - AVC420 / H.264 (RDPGFX 0x000B) for desktop clients, via FreeRDP's
@@ -66,6 +68,16 @@ wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, i
  * if there was no new data, <0 on error. */
 int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
                          wayrdp_encoded_frame* out);
+
+/* Encode `n` damage rects at once (the damage path, docs/MULTICODEC.md P2a),
+ * filling out[0..n) — each out->data is encoder-owned and valid until the next
+ * call; out->extra is NULL. Large frames are encoded across worker threads. Only
+ * ClearCodec supports this; other codecs return <0. */
+int wayrdp_encoder_frame_rects(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
+                               const wayrdp_rect* rects, int n, wayrdp_encoded_frame* out);
+
+/* Whether the active codec supports the per-rect damage path (ClearCodec only). */
+int wayrdp_encoder_supports_damage(const wayrdp_encoder* enc);
 
 void wayrdp_encoder_close(wayrdp_encoder* enc);
 

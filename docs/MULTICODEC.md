@@ -89,8 +89,13 @@ grab BGRx ──► damage ──► classify ──► merge ──► emit (on
 ## Phasing
 
 - **P1 — done.** ClearCodec whole-frame, operator-selected (`--codec clear`).
-- **P2a.** Damage tracker + dirty-rect sending (single codec). Bandwidth win,
-  no classification risk. Good standalone milestone.
+- **P2a — done.** Tile-diff damage (`encode/damage.c`, exact per-tile compare vs a
+  retained previous frame) → row-run rect coalescing → only changed rects sent,
+  each as its own ClearCodec `SurfaceCommand` batched in one frame. Idle desktop
+  sends nothing. Encoder also got an **SSE2 run-scanner** (~2.4× on flat content)
+  and a **per-rect worker pool** (large frames encode rects in parallel; seq
+  stamped in send order). Tests: `--damage-test`, `--clearcodec-test` (incl. a
+  parallel multi-rect round-trip).
 - **P2b.** Classifier + two-codec multiplex (Clear text rects + AVC partial
   metablock). The core feature.
 - **P2c.** ClearCodec glyph cache (repeated-tile `GLYPH_HIT`).

@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "damage.h" /* wayrdp_rect */
+
 /* ClearCodec lossless codec (RDPGFX 0x0008), internal to the encode subsystem;
  * the public interface is encoder.h. MS-RDPEGFX 2.2.4.1.
  *
@@ -24,6 +26,29 @@ wayrdp_clearcodec* wayrdp_clearcodec_open(int width, int height);
  * upstream capture already drops unchanged frames.) */
 int wayrdp_clearcodec_frame(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
                             const uint8_t** out, size_t* out_len);
+
+/* Encode a sub-rectangle (rx,ry,rw,rh) of the BGRx buffer — the damage path sends
+ * one ClearCodec command per changed rect (docs/MULTICODEC.md P2a). The emitted
+ * stream is a self-contained rw×rh tile the client blits at (rx,ry). The rect
+ * must lie within the surface the encoder was opened for. Same return contract as
+ * _frame; the output buffer is reused, so consume it before the next call. */
+int wayrdp_clearcodec_frame_rect(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride, int rx,
+                                 int ry, int rw, int rh, const uint8_t** out, size_t* out_len);
+
+/* One encoded rect's wire bytes (encoder-owned, valid until the next call). */
+typedef struct
+{
+	const uint8_t* data;
+	size_t         length;
+} wayrdp_cc_out;
+
+/* Encode `n` damage rects in one shot, each into its own encoder-owned buffer
+ * (out[0..n)), seqNumbers stamped in rect order. Rects covering many pixels are
+ * encoded across worker threads; small frames stay single-threaded. The whole
+ * batch is one captured frame, so the caller sends out[] in order within a single
+ * StartFrame/EndFrame. Returns 0, or <0 on error. */
+int wayrdp_clearcodec_frame_rects(wayrdp_clearcodec* c, const uint8_t* bgrx, int stride,
+                                  const wayrdp_rect* rects, int n, wayrdp_cc_out* out);
 
 void wayrdp_clearcodec_close(wayrdp_clearcodec* c);
 

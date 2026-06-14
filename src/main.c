@@ -19,6 +19,7 @@
 #include "auth.h"
 #include "capture/capture.h"
 #include "encode/clearcodec.h"
+#include "encode/damage.h"
 #include "input/input.h"
 #include "input/pointer.h"
 #endif
@@ -82,6 +83,7 @@ static void usage(const char* argv0)
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
 	       "  --clearcodec-test  Round-trip the ClearCodec encoder vs FreeRDP's decoder, exit\n"
+	       "  --damage-test      Unit-test the tile-diff damage tracker, exit\n"
 #endif
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
@@ -328,6 +330,61 @@ static int cc_case(int w, int h, int pat, int frames, const char* name)
 	return bad;
 }
 
+/* Round-trip the parallel multi-rect path: encode N rects in one frame_rects call
+ * (which threads them and stamps seqNumbers in order), then decode each rect in
+ * order through one CLEAR_CONTEXT and compare to its source sub-rectangle. This
+ * exercises the worker threads, seq ordering, and sub-rect encoding together. */
+static int cc_rects_case(int w, int h, int tiles, const char* name)
+{
+	const int          stride = w * 4;
+	const int           tcols = w / 64;
+	uint8_t*           in = malloc((size_t)stride * h);
+	uint8_t*           dec = malloc(64 * 64 * 4);
+	wayrdp_clearcodec* enc = wayrdp_clearcodec_open(w, h);
+	CLEAR_CONTEXT*     dctx = clear_context_new(FALSE);
+	wayrdp_rect        rects[128];
+	wayrdp_cc_out      out[128];
+	int                bad = 0;
+
+	cc_fill(in, w, h, stride, 3); /* pseudo-random: lots of short runs */
+	for (int i = 0; i < tiles; i++)
+		rects[i] = (wayrdp_rect){ .x = (i % tcols) * 64, .y = (i / tcols) * 64, .w = 64, .h = 64 };
+
+	if (!in || !dec || !enc || !dctx ||
+	    wayrdp_clearcodec_frame_rects(enc, in, stride, rects, tiles, out) != 0)
+		bad = 1;
+
+	for (int i = 0; !bad && i < tiles; i++)
+	{
+		if (clear_decompress(dctx, out[i].data, (UINT32)out[i].length, 64, 64, dec,
+		                     PIXEL_FORMAT_BGRX32, 64 * 4, 0, 0, 64, 64, NULL) != 0)
+		{
+			bad = 1;
+			break;
+		}
+		for (int y = 0; !bad && y < 64; y++)
+			for (int x = 0; x < 64; x++)
+			{
+				const uint8_t* a = in + (size_t)(rects[i].y + y) * stride + (size_t)(rects[i].x + x) * 4;
+				const uint8_t* b = dec + ((size_t)y * 64 + x) * 4;
+				if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
+				{
+					bad = 1;
+					break;
+				}
+			}
+	}
+
+	printf("  [%s] %s (%d rects)\n", bad ? "FAIL" : "ok  ", name, tiles);
+	if (enc)
+		wayrdp_clearcodec_close(enc);
+	if (dctx)
+		clear_context_free(dctx);
+	free(in);
+	free(dec);
+	return bad;
+}
+
 static int run_clearcodec_test(void)
 {
 	int n_fail = 0;
@@ -340,7 +397,91 @@ static int run_clearcodec_test(void)
 	n_fail += cc_case(640, 480, 0, 5, "vga-seq");
 	n_fail += cc_case(32, 32, 2, 300, "seqnum-wrap-300");
 	n_fail += cc_case(2560, 1440, 3, 1, "fullhd-worstcase");
+	n_fail += cc_rects_case(512, 256, 3, "rects-single-threaded"); /* < CC_PARALLEL_FLOOR */
+	n_fail += cc_rects_case(512, 256, 24, "rects-parallel");       /* triggers worker threads */
 	printf("clearcodec-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
+	return n_fail;
+}
+
+/* Unit-test the damage tracker: dirty-tile detection, prev-frame update, and
+ * row-run rectangle coalescing on a 256x128 surface (4x2 tiles of 64). */
+static void dt_set(uint8_t* b, int stride, int x, int y, uint8_t v)
+{
+	uint8_t* p = b + (size_t)y * stride + (size_t)x * 4;
+	p[0] = p[1] = p[2] = v;
+	p[3] = 0xFF;
+}
+
+static int dt_covers(const wayrdp_rect* r, int n, int x, int y)
+{
+	for (int i = 0; i < n; i++)
+		if (x >= r[i].x && x < r[i].x + r[i].w && y >= r[i].y && y < r[i].y + r[i].h)
+			return 1;
+	return 0;
+}
+
+static int run_damage_test(void)
+{
+	const int   w = 256, h = 128, stride = 256 * 4;
+	uint8_t*    buf = malloc((size_t)stride * h);
+	wayrdp_rect rects[96];
+	int         n, n_fail = 0;
+
+	memset(buf, 0x40, (size_t)stride * h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			buf[(size_t)y * stride + (size_t)x * 4 + 3] = 0xFF;
+
+	wayrdp_damage* d = wayrdp_damage_new(w, h, 64);
+
+#define CHECK(cond, desc)                                                      \
+	do                                                                         \
+	{                                                                          \
+		bool _r = (cond);                                                      \
+		printf("  [%s] %s\n", _r ? "ok  " : "FAIL", desc);                     \
+		if (!_r)                                                               \
+			n_fail++;                                                          \
+	} while (0)
+
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n > 0 && dt_covers(rects, n, 0, 0) && dt_covers(rects, n, 255, 127),
+	      "first frame repaints the whole surface");
+
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n == 0, "unchanged frame reports nothing");
+
+	dt_set(buf, stride, 80, 10, 0xFF); /* tile (1,0) */
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n == 1 && dt_covers(rects, n, 80, 10), "single-tile change -> 1 rect on it");
+	CHECK(!dt_covers(rects, n, 0, 0) && !dt_covers(rects, n, 0, 64),
+	      "change excludes untouched tiles/rows");
+
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n == 0, "prev-frame updated -> repeat is clean");
+
+	dt_set(buf, stride, 10, 80, 0xAA); /* tile (0,1) */
+	dt_set(buf, stride, 80, 80, 0xAA); /* tile (1,1), adjacent */
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n == 1 && dt_covers(rects, n, 10, 80) && dt_covers(rects, n, 80, 80),
+	      "two adjacent tiles merge into 1 rect");
+
+	(void)wayrdp_damage_compute(d, buf, stride, rects, 96);
+	dt_set(buf, stride, 10, 10, 0x11);  /* tile (0,0) */
+	dt_set(buf, stride, 200, 10, 0x11); /* tile (3,0), non-adjacent */
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n == 2 && dt_covers(rects, n, 10, 10) && dt_covers(rects, n, 200, 10),
+	      "two non-adjacent tiles -> 2 rects");
+	CHECK(!dt_covers(rects, n, 80, 10), "gap tile between them is not sent");
+
+	wayrdp_damage_reset(d);
+	n = wayrdp_damage_compute(d, buf, stride, rects, 96);
+	CHECK(n > 0 && dt_covers(rects, n, 0, 0) && dt_covers(rects, n, 255, 127),
+	      "reset() forces a full repaint");
+#undef CHECK
+
+	wayrdp_damage_free(d);
+	free(buf);
+	printf("damage-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
 	return n_fail;
 }
 #endif /* WAYRDP_DIAGNOSTICS */
@@ -375,6 +516,7 @@ int main(int argc, char** argv)
 		OPT_INPUT_TEST,
 		OPT_AUTH_TEST,
 		OPT_CLEARCODEC_TEST,
+		OPT_DAMAGE_TEST,
 		OPT_ALLOW_USER,
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
@@ -408,6 +550,7 @@ int main(int argc, char** argv)
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
 		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
 		{ "clearcodec-test", no_argument, NULL, OPT_CLEARCODEC_TEST },
+		{ "damage-test", no_argument, NULL, OPT_DAMAGE_TEST },
 #endif
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
@@ -510,6 +653,8 @@ int main(int argc, char** argv)
 				return run_auth_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 			case OPT_CLEARCODEC_TEST:
 				return run_clearcodec_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+			case OPT_DAMAGE_TEST:
+				return run_damage_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);

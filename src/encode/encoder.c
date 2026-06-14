@@ -39,7 +39,9 @@ struct wayrdp_encoder
 		wayrdp_h264*        h264;
 		wayrdp_clearcodec*  clear;
 	} u;
-	RDPGFX_AVC420_BITMAP_STREAM avc420; /* filled per-frame for AVC420 */
+	RDPGFX_AVC420_BITMAP_STREAM avc420;  /* filled per-frame for AVC420 */
+	wayrdp_cc_out*              ccout;   /* scratch for the ClearCodec rects path */
+	int                         ccout_n; /* allocated ccout slots */
 };
 
 wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps,
@@ -112,6 +114,39 @@ int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
 	return 0;
 }
 
+int wayrdp_encoder_supports_damage(const wayrdp_encoder* enc)
+{
+	return enc->codec == WAYRDP_CODEC_CLEARCODEC;
+}
+
+int wayrdp_encoder_frame_rects(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
+                               const wayrdp_rect* rects, int n, wayrdp_encoded_frame* out)
+{
+	if (enc->codec != WAYRDP_CODEC_CLEARCODEC || n <= 0)
+		return -1;
+
+	if (n > enc->ccout_n)
+	{
+		wayrdp_cc_out* p = realloc(enc->ccout, (size_t)n * sizeof(*p));
+		if (!p)
+			return -1;
+		enc->ccout = p;
+		enc->ccout_n = n;
+	}
+
+	if (wayrdp_clearcodec_frame_rects(enc->u.clear, bgrx, stride, rects, n, enc->ccout) != 0)
+		return -1;
+
+	for (int i = 0; i < n; i++)
+	{
+		out[i].codec_id = RDPGFX_CODECID_CLEARCODEC;
+		out[i].data = enc->ccout[i].data;
+		out[i].length = enc->ccout[i].length;
+		out[i].extra = NULL;
+	}
+	return 0;
+}
+
 void wayrdp_encoder_close(wayrdp_encoder* enc)
 {
 	if (!enc)
@@ -122,5 +157,6 @@ void wayrdp_encoder_close(wayrdp_encoder* enc)
 		case WAYRDP_CODEC_CLEARCODEC: wayrdp_clearcodec_close(enc->u.clear); break;
 		default: wayrdp_progressive_close(enc->u.prog); break;
 	}
+	free(enc->ccout);
 	free(enc);
 }

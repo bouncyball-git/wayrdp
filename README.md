@@ -131,7 +131,8 @@ file. See `wayrdp --help` and `packaging/wayrdp.conf.example`.
 
 `--capture-test` (grab frames → PPM), `--input-test` (inject a cursor/keyboard
 sequence), `--auth-test` (exercise the ownership state machine),
-`--clearcodec-test` (round-trip the ClearCodec encoder against FreeRDP's decoder).
+`--clearcodec-test` (round-trip the ClearCodec encoder against FreeRDP's decoder),
+`--damage-test` (unit-test the tile-diff damage tracker).
 
 ## Runtime requirements
 

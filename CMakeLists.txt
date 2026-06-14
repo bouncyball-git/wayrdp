@@ -90,13 +90,17 @@ add_executable(wayrdp
 	src/encode/progressive.c
 	src/encode/h264.c
 	src/encode/clearcodec.c
+	src/encode/damage.c
 )
 
 find_library(PAM_LIBRARY pam REQUIRED)
 
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
 target_include_directories(wayrdp PRIVATE src)
 target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS
-	PkgConfig::AVCODEC ${PAM_LIBRARY})
+	PkgConfig::AVCODEC ${PAM_LIBRARY} Threads::Threads)
 # SPA's POD macros type-pun; PipeWire builds with this and so must we.
 target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
 
