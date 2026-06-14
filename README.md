@@ -52,14 +52,23 @@ hard-won lessons and leans on libfreerdp instead of hand-rolling the protocol.
 ## Build
 
 ```bash
-cmake -S . -B build               # add -DWAYRDP_SANITIZE=ON for ASan/UBSan
-cmake --build build
-./build/wayrdp --help
+./build.sh                 # debug build      -> build/debug/wayrdp
+./build.sh release         # optimized, NVENC -> build/release/wayrdp
+./build.sh asan            # ASan + UBSan     -> build/asan/wayrdp
+./build.sh lsan            # LeakSanitizer    -> build/lsan/wayrdp
+./build.sh fuzz            # libFuzzer harnesses (needs clang)
 ```
 
-CMake options: `WAYRDP_SANITIZE` (ASan+UBSan), `WAYRDP_DIAGNOSTICS` (the
-`--*-test` modes; ON for dev, OFF for release), `WAYRDP_FUZZ` (libFuzzer parser
-harnesses; requires `CC=clang`).
+Or drive CMake directly:
+
+```bash
+cmake -S . -B build/cmake && cmake --build build/cmake && ./build/cmake/wayrdp --help
+```
+
+CMake options: `WAYRDP_SANITIZE` (`none`/`address`/`leak`), `WAYRDP_DIAGNOSTICS`
+(the `--*-test` modes; ON for dev, OFF for release), `WAYRDP_FUZZ` (libFuzzer
+parser harnesses; requires `CC=clang`). Note: NVENC can't initialise under
+AddressSanitizer, so the `asan` build falls back to x264.
 
 ### Dependencies
 

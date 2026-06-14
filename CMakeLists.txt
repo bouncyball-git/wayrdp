@@ -9,7 +9,9 @@ if(NOT CMAKE_BUILD_TYPE)
 	set(CMAKE_BUILD_TYPE Debug)
 endif()
 
-option(WAYRDP_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+# Sanitizer: none (default), address (ASan+UBSan), or leak (LeakSanitizer).
+# Accepts the legacy ON/TRUE as a synonym for "address".
+set(WAYRDP_SANITIZE "none" CACHE STRING "Sanitizer to enable: none, address, or leak")
 option(WAYRDP_DIAGNOSTICS "Compile the --capture-test/--input-test/--auth-test diagnostic modes" ON)
 option(WAYRDP_FUZZ "Build only the libFuzzer parser harnesses (requires clang)" OFF)
 
@@ -19,9 +21,15 @@ if(WAYRDP_DIAGNOSTICS)
 	add_compile_definitions(WAYRDP_DIAGNOSTICS)
 endif()
 
-if(WAYRDP_SANITIZE)
+string(TOLOWER "${WAYRDP_SANITIZE}" _wayrdp_san)
+if(_wayrdp_san MATCHES "^(on|true|1|address|asan)$")
 	add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
 	add_link_options(-fsanitize=address,undefined)
+elseif(_wayrdp_san MATCHES "^(leak|lsan)$")
+	add_compile_options(-fsanitize=leak -fno-omit-frame-pointer -g)
+	add_link_options(-fsanitize=leak)
+elseif(NOT _wayrdp_san MATCHES "^(off|false|0|none|)$")
+	message(FATAL_ERROR "WAYRDP_SANITIZE must be none, address, or leak (got '${WAYRDP_SANITIZE}')")
 endif()
 
 # A fuzz build is self-contained: only the harnesses + the (dependency-free)

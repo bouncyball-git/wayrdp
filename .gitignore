@@ -3,5 +3,3 @@ compile_commands.json
 *.o
 *.a
 /capture-test.ppm
-/build-release/
-/build-fuzz/
