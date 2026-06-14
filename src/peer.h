@@ -35,6 +35,7 @@ typedef struct
 	BOOL                 resize_requested; /* DesktopResize to capture size issued */
 	UINT16               surface_id;
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
+	wayrdp_codec         codec;        /* negotiated codec (set at CapsConfirm) */
 	wayrdp_session*      session;      /* owned; created once GFX is ready */
 	wayrdp_input*        input;        /* owned; uinput device (NULL if unavailable) */
 	BOOL                 authenticated; /* Logon succeeded → must release on teardown */

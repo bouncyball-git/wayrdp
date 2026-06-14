@@ -6,6 +6,7 @@
 #include <freerdp/server/rdpgfx.h>
 
 #include "capture/capture.h"
+#include "encode/encoder.h"
 
 /* The capture→encode→send loop for one streaming peer. Grabs a frame from the
  * (shared) capture, RemoteFX-Progressive encodes it, and ships it over RDPGFX
@@ -13,10 +14,11 @@
 
 typedef struct wayrdp_session wayrdp_session;
 
-/* Start streaming the capture to surface `surface_id` on `gfx`. Neither cap nor
- * gfx is owned. Returns NULL on failure. */
+/* Start streaming the capture to surface `surface_id` on `gfx` using `codec`
+ * (falls back to Progressive if AVC420 can't be opened). Neither cap nor gfx is
+ * owned. Returns NULL on failure. */
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id);
+                                     uint16_t surface_id, wayrdp_codec codec);
 
 /* Grab + encode + send one frame. Returns 0 if a frame was sent, >0 if there
  * was nothing to send (throttled or no new frame), <0 on error. */

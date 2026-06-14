@@ -5,6 +5,7 @@
 
 #include <winpr/wtsapi.h>
 
+#include "encode/h264.h"
 #include "gfx.h"
 #include "log.h"
 
@@ -70,56 +71,86 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 	return TRUE;
 }
 
-/* Confirm a capset version, baking in the 0xD06 fix: we have no AVC/H.264
- * pipeline yet (RemoteFX Progressive is non-AVC), so we MUST confirm a non-AVC
- * version. Confirming a 10.x version makes the MS iOS/Android client expect an
- * AVC graphics pipeline it disabled via RDPGFX_CAPS_FLAG_AVC_DISABLED and abort
- * with error 0xD06 right after GFX setup. So clamp to v8.1 (preferred) or v8.0,
- * and clear the AVC420 flag. (AVC clients may later keep 10.x — Phase 8.) */
+/* Finish caps negotiation: stash flags into settings, send CapsConfirm, set up
+ * the surface. `caps` is the (mutable) capset we will confirm. */
+static UINT gfx_confirm(RdpgfxServerContext* context, wayrdp_peer_context* ctx, RDPGFX_CAPSET* caps,
+                        BOOL h264)
+{
+	rdpSettings* settings = context->rdpcontext->settings;
+
+	if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, h264) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_GfxThinClient,
+	                               (caps->flags & RDPGFX_CAPS_FLAG_THINCLIENT) != 0) ||
+	    !freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache,
+	                               (caps->flags & RDPGFX_CAPS_FLAG_SMALL_CACHE) != 0))
+		return ERROR_INTERNAL_ERROR;
+
+	RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = caps };
+	UINT                    rc = context->CapsConfirm(context, &confirm);
+	if (rc != CHANNEL_RC_OK)
+	{
+		wlog_error("gfx: CapsConfirm failed (0x%08X)", rc);
+		return rc;
+	}
+	wlog_info("gfx: confirmed caps v0x%08" PRIX32 " (%s, flags 0x%08" PRIX32 ")", caps->version,
+	          h264 ? "AVC420" : "Progressive", caps->flags);
+
+	ctx->caps_ready = TRUE;
+	return gfx_setup_surface(ctx) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
+}
+
+/* Codec negotiation, including the 0xD06 fix. Desktop clients advertise a 10.x
+ * capset without RDPGFX_CAPS_FLAG_AVC_DISABLED → we confirm that 10.x version and
+ * stream AVC420 (if a local H.264 backend exists). Mobile clients set
+ * AVC_DISABLED and advertise up to 10.x; confirming 10.x makes them expect an AVC
+ * pipeline they opted out of and abort with 0xD06 — so we clamp them to v8.1 (or
+ * v8.0) and stream Progressive. */
 static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
                                const RDPGFX_CAPS_ADVERTISE_PDU* adv)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
-	rdpSettings*         settings = context->rdpcontext->settings;
 
+	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC. */
+	if (wayrdp_h264_available())
+	{
+		const RDPGFX_CAPSET* best = NULL;
+		for (UINT16 i = 0; i < adv->capsSetCount; i++)
+		{
+			const RDPGFX_CAPSET* c = &adv->capsSets[i];
+			if (c->version < RDPGFX_CAPVERSION_10)
+				continue;
+			if (c->flags & RDPGFX_CAPS_FLAG_AVC_DISABLED)
+				continue;
+			if (!best || c->version > best->version)
+				best = c;
+		}
+		if (best)
+		{
+			RDPGFX_CAPSET caps = *best;
+			caps.flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+			ctx->codec = WAYRDP_CODEC_AVC420;
+			return gfx_confirm(context, ctx, &caps, TRUE);
+		}
+	}
+
+	/* Otherwise clamp to v8.1/v8.0 and stream Progressive (avoids 0xD06). */
 	static const UINT32 prefer[] = { RDPGFX_CAPVERSION_81, RDPGFX_CAPVERSION_8 };
-
 	for (size_t p = 0; p < ARRAYSIZE(prefer); p++)
 	{
 		for (UINT16 i = 0; i < adv->capsSetCount; i++)
 		{
 			if (adv->capsSets[i].version != prefer[p])
 				continue;
-
 			RDPGFX_CAPSET caps = adv->capsSets[i];
-			caps.flags &= ~RDPGFX_CAPS_FLAG_AVC420_ENABLED; /* no AVC pipeline yet */
-
-			if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, FALSE) ||
-			    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE) ||
-			    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE) ||
-			    !freerdp_settings_set_bool(settings, FreeRDP_GfxThinClient,
-			                               (caps.flags & RDPGFX_CAPS_FLAG_THINCLIENT) != 0) ||
-			    !freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache,
-			                               (caps.flags & RDPGFX_CAPS_FLAG_SMALL_CACHE) != 0))
-				return ERROR_INTERNAL_ERROR;
-
-			RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = &caps };
-			UINT                    rc = context->CapsConfirm(context, &confirm);
-			if (rc != CHANNEL_RC_OK)
-			{
-				wlog_error("gfx: CapsConfirm failed (0x%08X)", rc);
-				return rc;
-			}
-			wlog_info("gfx: confirmed caps v0x%08" PRIX32 " (clamped non-AVC, flags 0x%08" PRIX32
-			          ")",
-			          caps.version, caps.flags);
-
-			ctx->caps_ready = TRUE;
-			return gfx_setup_surface(ctx) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
+			caps.flags &= ~RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+			ctx->codec = WAYRDP_CODEC_PROGRESSIVE;
+			return gfx_confirm(context, ctx, &caps, FALSE);
 		}
 	}
 
-	wlog_error("gfx: client advertised no v8.0/v8.1 capset; cannot avoid 0xD06");
+	wlog_error("gfx: client advertised no usable capset");
 	return CHANNEL_RC_UNSUPPORTED_VERSION;
 }
 

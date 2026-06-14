@@ -30,12 +30,18 @@ static uint32_t now_ms(void)
 }
 
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id)
+                                     uint16_t surface_id, wayrdp_codec codec)
 {
 	wayrdp_capture_info info;
 	wayrdp_capture_info_get(cap, &info);
 
-	wayrdp_encoder* enc = wayrdp_encoder_open(info.width, info.height);
+	wayrdp_encoder* enc = wayrdp_encoder_open(codec, info.width, info.height);
+	if (!enc && codec == WAYRDP_CODEC_AVC420)
+	{
+		wlog_warn("session: AVC420 encoder unavailable, falling back to Progressive");
+		codec = WAYRDP_CODEC_PROGRESSIVE;
+		enc = wayrdp_encoder_open(codec, info.width, info.height);
+	}
 	if (!enc)
 		return NULL;
 
@@ -52,8 +58,8 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	s->width = info.width;
 	s->height = info.height;
 
-	wlog_info("session: streaming %dx%d (RemoteFX Progressive) to surface %u", info.width,
-	          info.height, surface_id);
+	wlog_info("session: streaming %dx%d (%s) to surface %u", info.width, info.height,
+	          codec == WAYRDP_CODEC_AVC420 ? "AVC420 / H.264" : "RemoteFX Progressive", surface_id);
 	return s;
 }
 
@@ -69,9 +75,8 @@ int wayrdp_session_tick(wayrdp_session* s)
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: no new frame */
 
-	const uint8_t* out = NULL;
-	size_t         out_len = 0;
-	rc = wayrdp_encoder_frame(s->enc, bgrx, stride, &out, &out_len);
+	wayrdp_encoded_frame frame;
+	rc = wayrdp_encoder_frame(s->enc, bgrx, stride, &frame);
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: encoder produced no new data */
 
@@ -79,7 +84,7 @@ int wayrdp_session_tick(wayrdp_session* s)
 
 	RDPGFX_SURFACE_COMMAND cmd = {
 		.surfaceId = s->surface_id,
-		.codecId = RDPGFX_CODECID_CAPROGRESSIVE,
+		.codecId = frame.codec_id,
 		.format = PIXEL_FORMAT_BGRX32,
 		.left = 0,
 		.top = 0,
@@ -87,8 +92,9 @@ int wayrdp_session_tick(wayrdp_session* s)
 		.bottom = (UINT32)s->height,
 		.width = (UINT32)s->width,
 		.height = (UINT32)s->height,
-		.length = (UINT32)out_len,
-		.data = (BYTE*)out,
+		.length = (UINT32)frame.length,
+		.data = (BYTE*)frame.data,
+		.extra = frame.extra, /* &RDPGFX_AVC420_BITMAP_STREAM for AVC420 */
 	};
 	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
 	RDPGFX_END_FRAME_PDU   end = { .frameId = fid };
@@ -101,7 +107,7 @@ int wayrdp_session_tick(wayrdp_session* s)
 	}
 	if (fid % 60 == 0)
 		wlog_info("session: %u frames sent, last ack %u (%u bytes/frame)", fid, s->last_ack,
-		          (unsigned)out_len);
+		          (unsigned)frame.length);
 	return 0;
 }
 

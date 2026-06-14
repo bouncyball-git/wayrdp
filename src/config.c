@@ -66,6 +66,54 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		wlog_warn("config: unknown key '%s' (ignored)", key);
 }
 
+/* Parse one mutable, NUL-terminated line. */
+static void parse_line(char* line, wayrdp_server_config* cfg, const char** allow, size_t allow_cap,
+                       size_t* allow_n)
+{
+	char* p = line;
+	char* hash = strchr(p, '#');
+	if (hash)
+		*hash = '\0';
+	p = trim(p);
+	if (*p == '\0')
+		return;
+
+	/* split on the first '=' or whitespace */
+	char* sep = p;
+	while (*sep && *sep != '=' && *sep != ' ' && *sep != '\t')
+		sep++;
+	char* val = "";
+	if (*sep)
+	{
+		const char was = *sep;
+		*sep = '\0';
+		char* v = trim(sep + 1);
+		/* "key = value": the separator was whitespace, so strip a leading '='. */
+		if (was != '=' && *v == '=')
+			v = trim(v + 1);
+		val = v;
+	}
+	char* key = trim(p);
+	if (*key)
+		apply(key, val, cfg, allow, allow_cap, allow_n);
+}
+
+void wayrdp_config_parse(const char* data, size_t len, wayrdp_server_config* cfg,
+                         const char** allow, size_t allow_cap, size_t* allow_n)
+{
+	char* buf = malloc(len + 1);
+	if (!buf)
+		return;
+	memcpy(buf, data, len);
+	buf[len] = '\0';
+
+	char* save = NULL;
+	for (char* line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+		parse_line(line, cfg, allow, allow_cap, allow_n);
+
+	free(buf);
+}
+
 int wayrdp_config_load(const char* path, wayrdp_server_config* cfg, const char** allow,
                        size_t allow_cap, size_t* allow_n)
 {
@@ -74,35 +122,20 @@ int wayrdp_config_load(const char* path, wayrdp_server_config* cfg, const char**
 		return 0; /* optional */
 
 	wlog_info("config: loading %s", path);
-	char line[2048];
-	while (fgets(line, sizeof(line), f))
+	if (fseek(f, 0, SEEK_END) == 0)
 	{
-		char* p = line;
-		char* hash = strchr(p, '#');
-		if (hash)
-			*hash = '\0';
-		p = trim(p);
-		if (*p == '\0')
-			continue;
-
-		/* split on the first '=' or whitespace */
-		char* sep = p;
-		while (*sep && *sep != '=' && *sep != ' ' && *sep != '\t')
-			sep++;
-		char* val = "";
-		if (*sep)
+		long sz = ftell(f);
+		rewind(f);
+		if (sz > 0 && sz < (4 << 20))
 		{
-			const char was = *sep;
-			*sep = '\0';
-			char* v = trim(sep + 1);
-			/* "key = value": the separator was whitespace, so strip a leading '='. */
-			if (was != '=' && *v == '=')
-				v = trim(v + 1);
-			val = v;
+			char* buf = malloc((size_t)sz);
+			if (buf)
+			{
+				size_t n = fread(buf, 1, (size_t)sz, f);
+				wayrdp_config_parse(buf, n, cfg, allow, allow_cap, allow_n);
+				free(buf);
+			}
 		}
-		char* key = trim(p);
-		if (*key)
-			apply(key, val, cfg, allow, allow_cap, allow_n);
 	}
 	fclose(f);
 	return 0;

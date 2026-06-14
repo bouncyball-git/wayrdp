@@ -21,4 +21,8 @@ void wayrdp_pointer_map(const wayrdp_input_geometry* g, int rdp_x, int rdp_y, in
  * Returns 0 on success. */
 int wayrdp_pointer_desktop_size(int* w, int* h);
 
+/* Parse screen.currentSize {width,height} from a NUL-terminated kscreen JSON
+ * string (the fuzzable seam). Returns 0 on success, -1 otherwise. */
+int wayrdp_pointer_parse_desktop(const char* json, int* w, int* h);
+
 #endif /* WAYRDP_POINTER_H */

@@ -17,6 +17,31 @@ static int clampi(int v, int lo, int hi)
 /* Read the total logical desktop size from `kscreen-doctor -j` (KDE). The
  * top-level screen.currentSize already holds the logical bounding box of all
  * enabled outputs, so we only need that one field. Returns 0 on success. */
+int wayrdp_pointer_parse_desktop(const char* json, int* w, int* h)
+{
+	/* The top-level screen.currentSize is the logical bounding box of all enabled
+	 * outputs. "currentSize" is unique to the screen object (outputs have
+	 * currentModeId, not currentSize), so a direct scan is safe. */
+	const char* cs = strstr(json, "\"currentSize\"");
+	if (!cs)
+		return -1;
+	const char* wp = strstr(cs, "\"width\"");
+	const char* hp = strstr(cs, "\"height\"");
+	if (!wp || !hp)
+		return -1;
+	const char* wc = strchr(wp, ':');
+	const char* hc = strchr(hp, ':');
+	if (!wc || !hc)
+		return -1;
+	int ww = atoi(wc + 1);
+	int hh = atoi(hc + 1);
+	if (ww <= 0 || hh <= 0)
+		return -1;
+	*w = ww;
+	*h = hh;
+	return 0;
+}
+
 static int query_desktop_bbox(int* w, int* h)
 {
 	FILE* p = popen("kscreen-doctor -j 2>/dev/null", "r");
@@ -46,33 +71,15 @@ static int query_desktop_bbox(int* w, int* h)
 		if (n < 4096)
 			break;
 	}
-	buf[len] = '\0';
-	int rc = pclose(p);
-	(void)rc;
+	pclose(p);
 
-	int ret = -1;
-	const char* cs = strstr(buf, "\"currentSize\"");
-	if (cs)
-	{
-		const char* wp = strstr(cs, "\"width\"");
-		const char* hp = strstr(cs, "\"height\"");
-		if (wp && hp)
-		{
-			const char* wc = strchr(wp, ':');
-			const char* hc = strchr(hp, ':');
-			if (wc && hc)
-			{
-				int ww = atoi(wc + 1);
-				int hh = atoi(hc + 1);
-				if (ww > 0 && hh > 0)
-				{
-					*w = ww;
-					*h = hh;
-					ret = 0;
-				}
-			}
-		}
-	}
+	/* Ensure room for the NUL terminator (len can equal cap above). */
+	char* nb = realloc(buf, len + 1);
+	if (nb)
+		buf = nb;
+	buf[len] = '\0';
+
+	int ret = wayrdp_pointer_parse_desktop(buf, w, h);
 	free(buf);
 	return ret;
 }

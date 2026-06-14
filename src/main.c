@@ -49,6 +49,8 @@ static void usage(const char* argv0)
 	       "  --no-lock          Don't lock the desktop on disconnect (default: lock it)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
+	       "  --reset-consent    Forget the saved portal consent and re-prompt (to pick a "
+	       "monitor)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
@@ -235,6 +237,7 @@ int main(int argc, char** argv)
 	};
 
 	const char* token_path = NULL;
+	int         reset_consent = 0;
 #ifdef WAYRDP_DIAGNOSTICS
 	int capture_test = 0;
 	int input_test = 0;
@@ -257,6 +260,7 @@ int main(int argc, char** argv)
 		OPT_LOGOUT_ON_RELEASE,
 		OPT_NO_LOCK,
 		OPT_NTLM_SAM,
+		OPT_RESET_CONSENT,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -269,6 +273,7 @@ int main(int argc, char** argv)
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "no-lock", no_argument, NULL, OPT_NO_LOCK },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
+		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
@@ -349,6 +354,9 @@ int main(int argc, char** argv)
 			case OPT_NTLM_SAM:
 				cfg.ntlm_sam = optarg;
 				break;
+			case OPT_RESET_CONSENT:
+				reset_consent = 1;
+				break;
 #ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
@@ -412,6 +420,14 @@ int main(int argc, char** argv)
 	if (input_test)
 		return run_input_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
+
+	/* Drop the cached portal consent so the next capture re-prompts — this is how
+	 * you pick a different monitor (the portal's dialog is the monitor selector). */
+	if (reset_consent && token_path && *token_path)
+	{
+		if (unlink(token_path) == 0)
+			wlog_info("reset consent: removed %s — the portal will prompt to re-select", token_path);
+	}
 
 	cfg.token_path = token_path;
 	int rc = wayrdp_server_run(&cfg);

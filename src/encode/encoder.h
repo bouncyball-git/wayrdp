@@ -4,15 +4,39 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Encode subsystem: RemoteFX Progressive (RDPGFX codec 0x0009) via FreeRDP's
- * progressive_compress, fed BGRX32 directly. AVC420 lands later. See PLAN.md §6. */
+#include <freerdp/channels/rdpgfx.h>
+
+/* Encode subsystem. Two codecs share one interface (docs/PLAN.md §6, §7 Phase 8):
+ *  - RemoteFX Progressive (RDPGFX 0x0009) for clients that disable AVC (mobile).
+ *  - AVC420 / H.264 (RDPGFX 0x000B) for desktop clients, via FreeRDP's
+ *    h264_context (which selects a hardware/x264 backend internally). */
+
+typedef enum
+{
+	WAYRDP_CODEC_PROGRESSIVE,
+	WAYRDP_CODEC_AVC420,
+} wayrdp_codec;
+
+/* One encoded frame, ready to drop into an RDPGFX_SURFACE_COMMAND. */
+typedef struct
+{
+	uint32_t       codec_id; /* RDPGFX_CODECID_* */
+	const uint8_t* data;     /* owned by the encoder; valid until the next frame */
+	size_t         length;
+	void*          extra; /* &RDPGFX_AVC420_BITMAP_STREAM for AVC420, else NULL */
+} wayrdp_encoded_frame;
 
 typedef struct wayrdp_encoder wayrdp_encoder;
 
-wayrdp_encoder* wayrdp_encoder_open(int width, int height);
-/* Returns 0 on success (out/out_len set), >0 for no-change, <0 on error. */
-int             wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
-                                     const uint8_t** out, size_t* out_len);
-void            wayrdp_encoder_close(wayrdp_encoder* enc);
+/* Open an encoder for `codec` at the given surface size. AVC420 may fail when no
+ * H.264 backend is available — returns NULL so the caller can fall back. */
+wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height);
+
+/* Encode one full-frame BGRx buffer. Returns 0 with *out filled on success, >0
+ * if there was no new data, <0 on error. */
+int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
+                         wayrdp_encoded_frame* out);
+
+void wayrdp_encoder_close(wayrdp_encoder* enc);
 
 #endif /* WAYRDP_ENCODER_H */

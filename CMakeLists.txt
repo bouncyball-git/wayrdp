@@ -11,6 +11,7 @@ endif()
 
 option(WAYRDP_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(WAYRDP_DIAGNOSTICS "Compile the --capture-test/--input-test/--auth-test diagnostic modes" ON)
+option(WAYRDP_FUZZ "Build only the libFuzzer parser harnesses (requires clang)" OFF)
 
 add_compile_options(-Wall -Wextra)
 
@@ -21,6 +22,30 @@ endif()
 if(WAYRDP_SANITIZE)
 	add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
 	add_link_options(-fsanitize=address,undefined)
+endif()
+
+# A fuzz build is self-contained: only the harnesses + the (dependency-free)
+# parser sources, compiled with clang's libFuzzer. The full server (with its
+# FreeRDP/PipeWire deps) is not built here.
+if(WAYRDP_FUZZ)
+	if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+		message(FATAL_ERROR "WAYRDP_FUZZ requires clang — configure with: CC=clang cmake ...")
+	endif()
+
+	foreach(fz config kscreen)
+		set(src fuzz/fuzz_${fz}.c)
+		if(fz STREQUAL config)
+			list(APPEND src src/config.c)
+		else()
+			list(APPEND src src/input/pointer.c)
+		endif()
+		add_executable(fuzz_${fz} ${src})
+		target_include_directories(fuzz_${fz} PRIVATE src)
+		target_compile_options(fuzz_${fz} PRIVATE -fsanitize=fuzzer,address,undefined -g)
+		target_link_options(fuzz_${fz} PRIVATE -fsanitize=fuzzer,address,undefined)
+	endforeach()
+
+	return()
 endif()
 
 find_package(PkgConfig REQUIRED)
@@ -54,7 +79,9 @@ add_executable(wayrdp
 	src/capture/pipewire.c
 	src/input/uinput.c
 	src/input/pointer.c
+	src/encode/encoder.c
 	src/encode/progressive.c
+	src/encode/h264.c
 )
 
 find_library(PAM_LIBRARY pam REQUIRED)

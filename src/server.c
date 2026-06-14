@@ -11,6 +11,7 @@
 
 #include "auth.h"
 #include "capture/capture.h"
+#include "encode/h264.h"
 #include "log.h"
 #include "peer.h"
 #include "server.h"
@@ -127,6 +128,9 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	/* Open the live capture up front so we know the desktop dimensions before any
 	 * client connects (and force every client to that size). Non-fatal: without
 	 * it the server still runs, clients just see a black screen. */
+	wlog_info("encode: AVC420/H.264 %s; RemoteFX Progressive available",
+	          wayrdp_h264_available() ? "available" : "unavailable (Progressive only)");
+
 	wlog_info("opening Wayland capture...");
 	g_params.capture = wayrdp_capture_open(cfg->token_path);
 	if (!g_params.capture)

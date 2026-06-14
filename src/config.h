@@ -16,4 +16,9 @@
 int wayrdp_config_load(const char* path, wayrdp_server_config* cfg, const char** allow,
                        size_t allow_cap, size_t* allow_n);
 
+/* Parse config from an in-memory buffer (the fuzzable seam; also used by
+ * wayrdp_config_load after reading the file). */
+void wayrdp_config_parse(const char* data, size_t len, wayrdp_server_config* cfg,
+                         const char** allow, size_t allow_cap, size_t* allow_n);
+
 #endif /* WAYRDP_CONFIG_H */
