@@ -17,7 +17,7 @@ struct wayrdp_encoder
 	RDPGFX_AVC420_BITMAP_STREAM avc420; /* filled per-frame for AVC420 */
 };
 
-wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height)
+wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps)
 {
 	struct wayrdp_encoder* enc = calloc(1, sizeof(*enc));
 	if (!enc)
@@ -26,7 +26,7 @@ wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height)
 
 	if (codec == WAYRDP_CODEC_AVC420)
 	{
-		enc->u.h264 = wayrdp_h264_open(width, height);
+		enc->u.h264 = wayrdp_h264_open(width, height, bitrate_kbps);
 		if (!enc->u.h264)
 		{
 			free(enc);

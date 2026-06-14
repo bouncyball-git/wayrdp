@@ -16,6 +16,7 @@ typedef struct
 	int                lock_on_release;   /* loginctl lock-session on release (default 1) */
 	int                logout_on_release; /* loginctl terminate-user on release */
 	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */
+	int                h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
 
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;

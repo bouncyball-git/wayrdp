@@ -18,7 +18,7 @@ typedef struct wayrdp_session wayrdp_session;
  * (falls back to Progressive if AVC420 can't be opened). Neither cap nor gfx is
  * owned. Returns NULL on failure. */
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id, wayrdp_codec codec);
+                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps);
 
 /* Grab + encode + send one frame. Returns 0 if a frame was sent, >0 if there
  * was nothing to send (throttled or no new frame), <0 on error. */

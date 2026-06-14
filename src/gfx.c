@@ -112,8 +112,10 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
 
-	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC. */
-	if (wayrdp_h264_available())
+	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC.
+	 * Probe the encoder at the real surface size so a confirmed AVC420 cap is
+	 * always one the session can actually stream (no codec divergence). */
+	if (ctx->cap_w > 0 && ctx->cap_h > 0 && wayrdp_h264_available(ctx->cap_w, ctx->cap_h))
 	{
 		const RDPGFX_CAPSET* best = NULL;
 		for (UINT16 i = 0; i < adv->capsSetCount; i++)

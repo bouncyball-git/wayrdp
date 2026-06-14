@@ -109,6 +109,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.cert_file = cert;
 	g_params.key_file = key;
 	g_params.ntlm_sam = cfg->ntlm_sam;
+	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
 	g_params.stop = cfg->stop;
 
 	const wayrdp_auth_config auth_cfg = {
@@ -128,13 +129,19 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	/* Open the live capture up front so we know the desktop dimensions before any
 	 * client connects (and force every client to that size). Non-fatal: without
 	 * it the server still runs, clients just see a black screen. */
-	wlog_info("encode: AVC420/H.264 %s; RemoteFX Progressive available",
-	          wayrdp_h264_available() ? "available" : "unavailable (Progressive only)");
-
 	wlog_info("opening Wayland capture...");
 	g_params.capture = wayrdp_capture_open(cfg->token_path);
 	if (!g_params.capture)
 		wlog_warn("capture unavailable — clients will see a black screen");
+	else
+	{
+		wayrdp_capture_info ci;
+		wayrdp_capture_info_get(g_params.capture, &ci);
+		wlog_info("encode: AVC420/H.264 %s at %dx%d; RemoteFX Progressive available",
+		          wayrdp_h264_available(ci.width, ci.height) ? "available"
+		                                                     : "unavailable (Progressive only)",
+		          ci.width, ci.height);
+	}
 
 	listener = freerdp_listener_new();
 	if (!listener)

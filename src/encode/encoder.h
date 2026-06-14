@@ -28,9 +28,9 @@ typedef struct
 
 typedef struct wayrdp_encoder wayrdp_encoder;
 
-/* Open an encoder for `codec` at the given surface size. AVC420 may fail when no
- * H.264 backend is available — returns NULL so the caller can fall back. */
-wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height);
+/* Open an encoder for `codec` at the given surface size. bitrate_kbps <= 0 means
+ * automatic (AVC420 only; ignored by Progressive). Returns NULL on failure. */
+wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps);
 
 /* Encode one full-frame BGRx buffer. Returns 0 with *out filled on success, >0
  * if there was no new data, <0 on error. */

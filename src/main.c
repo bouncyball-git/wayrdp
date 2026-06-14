@@ -51,6 +51,7 @@ static void usage(const char* argv0)
 	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
 	       "  --reset-consent    Forget the saved portal consent and re-prompt (to pick a "
 	       "monitor)\n"
+	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
@@ -157,10 +158,8 @@ static int run_auth_test(void)
 	} while (0)
 
 	CHECK(wayrdp_auth_authorize("alice"), "alice claims the unowned session");
-	CHECK(wayrdp_auth_authorize("alice"), "alice's 2nd connection allowed (same owner)");
+	CHECK(!wayrdp_auth_authorize("alice"), "alice's 2nd CONCURRENT connection REJECTED (single active)");
 	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED while alice is active");
-	wayrdp_auth_logout("alice");
-	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED — alice still has one active");
 	wayrdp_auth_logout("alice"); /* active → 0, reconnect window opens */
 	CHECK(!wayrdp_auth_authorize("bob"), "bob REJECTED within the reconnect window");
 	CHECK(wayrdp_auth_authorize("alice"), "alice reconnects within the window");
@@ -261,6 +260,7 @@ int main(int argc, char** argv)
 		OPT_NO_LOCK,
 		OPT_NTLM_SAM,
 		OPT_RESET_CONSENT,
+		OPT_H264_BITRATE,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -274,6 +274,7 @@ int main(int argc, char** argv)
 		{ "no-lock", no_argument, NULL, OPT_NO_LOCK },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
 		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
+		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
@@ -356,6 +357,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_RESET_CONSENT:
 				reset_consent = 1;
+				break;
+			case OPT_H264_BITRATE:
+				cfg.h264_bitrate_kbps = (int)strtol(optarg, NULL, 10);
 				break;
 #ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:

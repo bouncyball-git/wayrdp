@@ -23,5 +23,8 @@ reconnect-window = 30
 # Enable NLA by pointing at an NTLM SAM file (otherwise TLS-only + PAM).
 # ntlm-sam = /etc/wayrdp/sam
 
+# AVC420/H.264 bitrate in kbps (0 = auto, scaled to the resolution).
+# h264-bitrate = 0
+
 # Portal restore-token cache path
 # token = ~/.config/wayrdp/portal-token

@@ -1,7 +1,9 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <security/pam_appl.h>
 
@@ -114,14 +116,22 @@ static bool claim_owner(const char* user)
 
 	const bool unowned = g_owner[0] == '\0';
 	const bool same = strcmp(g_owner, user) == 0;
-	const bool expired = g_active == 0 && !unowned && elapsed_s(&g_released_at) >= g_reconnect_window_s;
+	const bool expired = !unowned && elapsed_s(&g_released_at) >= g_reconnect_window_s;
 
-	if (unowned || same || expired)
+	/* Exactly ONE active session at a time. A second concurrent connection — even
+	 * from the same user — is rejected: two sessions would stream from the one
+	 * shared capture and corrupt each other's frames. While no session is active,
+	 * the owner (or anyone, once the reconnect window lapses) may claim it. */
+	if (g_active > 0)
+	{
+		wlog_warn("auth: '%s' rejected — a session is already active (owner '%s')", user, g_owner);
+	}
+	else if (unowned || same || expired)
 	{
 		snprintf(g_owner, sizeof(g_owner), "%s", user);
-		g_active++;
+		g_active = 1;
 		ok = true;
-		wlog_info("auth: session claimed by '%s' (active=%d)", user, g_active);
+		wlog_info("auth: session claimed by '%s'", user);
 	}
 	else
 	{
@@ -167,6 +177,27 @@ bool wayrdp_auth_login(const char* user, const char* password)
 	return claim_owner(user);
 }
 
+/* Run `loginctl <verb> [arg]` without a shell (argv exec), so a client-supplied
+ * arg can't be interpreted as a command. Returns the exit code, or -1. */
+static int run_loginctl(const char* verb, const char* arg)
+{
+	pid_t pid = fork();
+	if (pid < 0)
+		return -1;
+	if (pid == 0)
+	{
+		if (arg)
+			execlp("loginctl", "loginctl", verb, arg, (char*)NULL);
+		else
+			execlp("loginctl", "loginctl", verb, (char*)NULL);
+		_exit(127); /* exec failed */
+	}
+	int status = 0;
+	if (waitpid(pid, &status, 0) < 0)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
 void wayrdp_auth_logout(const char* user)
 {
 	if (!user || !*user)
@@ -194,16 +225,18 @@ void wayrdp_auth_logout(const char* user)
 	/* Secure the session on disconnect (see auth.h). Both are best-effort. */
 	if (g_logout_on_release)
 	{
-		char cmd[320];
-		snprintf(cmd, sizeof(cmd), "loginctl terminate-user %s", user);
-		int rc = system(cmd);
+		/* `user` is client-supplied — run loginctl via execlp with an argv (no
+		 * shell), so it can never be interpreted as a command. */
+		int rc = run_loginctl("terminate-user", user);
 		wlog_info("auth: terminate-user %s (rc=%d)", user, rc);
 	}
 	else if (g_lock_on_release)
 	{
 		/* Lock the desktop so the physical screen is protected and reconnect
 		 * requires re-auth, without destroying session state. */
-		int rc = system("loginctl lock-session 2>/dev/null || loginctl lock-sessions");
+		int rc = run_loginctl("lock-session", NULL);
+		if (rc != 0)
+			rc = run_loginctl("lock-sessions", NULL);
 		wlog_info("auth: locked session on disconnect (rc=%d)", rc);
 	}
 }

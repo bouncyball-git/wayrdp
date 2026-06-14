@@ -18,8 +18,9 @@ typedef struct
 {
 	const char*                  cert_file;
 	const char*                  key_file;
-	const char*                  ntlm_sam; /* NLA NTLM SAM file; NULL = TLS-only + PAM */
-	wayrdp_capture*              capture;  /* shared live capture, NULL if unavailable */
+	const char*                  ntlm_sam;     /* NLA NTLM SAM file; NULL = TLS-only + PAM */
+	int                          h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
+	wayrdp_capture*              capture;      /* shared live capture, NULL if unavailable */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
 

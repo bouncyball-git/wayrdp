@@ -18,20 +18,19 @@ struct wayrdp_h264
 	bool                        have_last;
 };
 
-bool wayrdp_h264_available(void)
+bool wayrdp_h264_available(int width, int height)
 {
-	static int cached = -1; /* -1 unknown, 0 no, 1 yes */
-	if (cached < 0)
-	{
-		H264_CONTEXT* ctx = h264_context_new(TRUE);
-		cached = ctx ? 1 : 0;
-		if (ctx)
-			h264_context_free(ctx);
-	}
-	return cached == 1;
+	if (width <= 0 || height <= 0)
+		return false;
+	H264_CONTEXT* ctx = h264_context_new(TRUE);
+	if (!ctx)
+		return false;
+	bool ok = h264_context_reset(ctx, (UINT32)width, (UINT32)height);
+	h264_context_free(ctx);
+	return ok;
 }
 
-wayrdp_h264* wayrdp_h264_open(int width, int height)
+wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps)
 {
 	if (width <= 0 || height <= 0 || width > UINT16_MAX || height > UINT16_MAX)
 		return NULL;
@@ -50,10 +49,12 @@ wayrdp_h264* wayrdp_h264_open(int width, int height)
 	}
 
 	/* FreeRDP defaults to 1 Mbps VBR camera-video, which makes desktop text
-	 * unreadable. Tune for screen content: high, resolution-scaled bitrate at
-	 * ~0.15 bits/pixel/frame, 30fps, and the screen-content usage profile. */
+	 * unreadable. Tune for screen content: a configurable (or resolution-scaled)
+	 * bitrate at ~0.15 bits/pixel/frame, 30fps, screen-content usage profile. */
 	const UINT32 fps = 30;
-	const UINT32 bitrate = (UINT32)((uint64_t)width * (uint64_t)height * fps * 3 / 20);
+	const UINT32 bitrate = bitrate_kbps > 0
+	                           ? (UINT32)bitrate_kbps * 1000U
+	                           : (UINT32)((uint64_t)width * (uint64_t)height * fps * 3 / 20);
 	h264_context_set_option(ctx, H264_CONTEXT_OPTION_USAGETYPE, H264_SCREEN_CONTENT_REAL_TIME);
 	h264_context_set_option(ctx, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_VBR);
 	h264_context_set_option(ctx, H264_CONTEXT_OPTION_BITRATE, bitrate);

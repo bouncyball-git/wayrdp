@@ -30,20 +30,21 @@ static uint32_t now_ms(void)
 }
 
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id, wayrdp_codec codec)
+                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps)
 {
 	wayrdp_capture_info info;
 	wayrdp_capture_info_get(cap, &info);
 
-	wayrdp_encoder* enc = wayrdp_encoder_open(codec, info.width, info.height);
-	if (!enc && codec == WAYRDP_CODEC_AVC420)
-	{
-		wlog_warn("session: AVC420 encoder unavailable, falling back to Progressive");
-		codec = WAYRDP_CODEC_PROGRESSIVE;
-		enc = wayrdp_encoder_open(codec, info.width, info.height);
-	}
+	/* No codec fallback here: gfx already CONFIRMED `codec` to the client (it
+	 * probed the encoder at this size first), so silently switching codecs would
+	 * make the client decode the wrong format. If the encoder fails now, fail the
+	 * session cleanly rather than diverge. */
+	wayrdp_encoder* enc = wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps);
 	if (!enc)
+	{
+		wlog_error("session: encoder open failed for the negotiated codec");
 		return NULL;
+	}
 
 	struct wayrdp_session* s = calloc(1, sizeof(*s));
 	if (!s)

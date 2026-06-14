@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
@@ -23,13 +24,17 @@ struct wayrdp_pw
 	int have_frame;
 	int errored;
 
-	uint8_t* frame; /* latest frame, owned copy (written by pw thread) */
-	size_t   frame_cap;
-	uint64_t seq;          /* bumped on every new frame */
-	uint64_t last_grab_seq; /* seq of the last frame returned by grab() */
+	/* Double buffer (ping-pong). The pw thread always writes the buffer the
+	 * consumer is NOT holding, so grab() returns a stable pointer with no copy.
+	 * Relies on a single consumer (enforced by the single-active session model). */
+	uint8_t* buf[2];
+	size_t   buf_cap[2];
+	int      hold_idx;     /* buffer the consumer currently holds */
+	int      ready_idx;    /* buffer with the latest complete frame, or -1 */
+	int      ready_stride; /* stride of the ready frame */
 
-	uint8_t* out; /* stable buffer returned by grab() */
-	size_t   out_cap;
+	uint64_t seq;           /* bumped on every new frame */
+	uint64_t last_grab_seq; /* seq of the last frame returned by grab() */
 
 	pthread_mutex_t mu;
 };
@@ -89,16 +94,22 @@ static void on_process(void* data)
 		uint32_t stride = d->chunk->stride;
 		uint32_t size = d->chunk->size;
 		pthread_mutex_lock(&c->mu);
-		if (c->frame_cap < size)
+		const int w = 1 - c->hold_idx; /* the buffer the consumer isn't holding */
+		if (c->buf_cap[w] < size)
 		{
-			free(c->frame);
-			c->frame = malloc(size);
-			c->frame_cap = c->frame ? size : 0;
+			uint8_t* nb = realloc(c->buf[w], size);
+			if (nb)
+			{
+				c->buf[w] = nb;
+				c->buf_cap[w] = size;
+			}
 		}
-		if (c->frame)
+		if (c->buf_cap[w] >= size && c->buf[w])
 		{
-			memcpy(c->frame, d->data, size);
-			c->stride = stride;
+			memcpy(c->buf[w], d->data, size);
+			c->ready_idx = w;
+			c->ready_stride = (int)stride;
+			c->stride = (int)stride;
 			c->have_frame = 1;
 			c->seq++;
 		}
@@ -175,14 +186,22 @@ wayrdp_pw* wayrdp_pw_open(int fd, uint32_t node_id)
 {
 	pthread_once(&g_pw_once, pw_init_once);
 
+	/* We own `fd` until pw_context_connect_fd consumes it; close it on any path
+	 * that bails out before then, so it never leaks. */
+	bool fd_consumed = false;
+
 	struct wayrdp_pw* c = calloc(1, sizeof(*c));
 	if (!c)
+	{
+		close(fd);
 		return NULL;
+	}
 	pthread_mutex_init(&c->mu, NULL);
 
 	c->loop = pw_thread_loop_new("wayrdp-pwcap", NULL);
 	if (!c->loop)
 	{
+		close(fd);
 		free(c);
 		return NULL;
 	}
@@ -193,6 +212,7 @@ wayrdp_pw* wayrdp_pw_open(int fd, uint32_t node_id)
 	if (!c->context)
 		goto fail;
 
+	fd_consumed = true; /* pw_context_connect_fd takes ownership of fd (even on error) */
 	c->core = pw_context_connect_fd(c->context, fd, NULL, 0);
 	if (!c->core)
 		goto fail;
@@ -240,6 +260,8 @@ wayrdp_pw* wayrdp_pw_open(int fd, uint32_t node_id)
 
 fail:
 	pw_thread_loop_unlock(c->loop);
+	if (!fd_consumed)
+		close(fd); /* pw never took the fd → close it here */
 	if (c->stream)
 		pw_stream_destroy(c->stream);
 	if (c->context)
@@ -274,22 +296,13 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 	}
 	else
 	{
+		/* Hand the consumer the ready buffer (no copy). The pw thread will now
+		 * write the OTHER buffer (1 - hold_idx), so this one stays stable until
+		 * the next grab. */
 		c->last_grab_seq = c->seq;
-		size_t need = (size_t)c->stride * c->height;
-		if (c->out_cap < need)
-		{
-			uint8_t* nb = realloc(c->out, need);
-			if (!nb)
-			{
-				pthread_mutex_unlock(&c->mu);
-				return -1;
-			}
-			c->out = nb;
-			c->out_cap = need;
-		}
-		memcpy(c->out, c->frame, need);
-		*bgrx = c->out;
-		*stride = c->stride;
+		c->hold_idx = c->ready_idx;
+		*bgrx = c->buf[c->hold_idx];
+		*stride = c->ready_stride;
 		rc = 0;
 	}
 	pthread_mutex_unlock(&c->mu);
@@ -308,8 +321,8 @@ void wayrdp_pw_close(struct wayrdp_pw* c)
 		pw_context_destroy(c->context);
 	if (c->loop)
 		pw_thread_loop_destroy(c->loop);
-	free(c->frame);
-	free(c->out);
+	free(c->buf[0]);
+	free(c->buf[1]);
 	pthread_mutex_destroy(&c->mu);
 	free(c);
 }

@@ -194,13 +194,24 @@ static BOOL peer_activate(freerdp_peer* client)
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
 	rdpSettings*         settings = client->context->settings;
 
-	/* Resize the client desktop to the capture size so the GFX surface (created
-	 * at capture size) is never larger than the desktop. The client re-activates
-	 * at the new size; the guard prevents a resize loop. */
-	if (ctx->cap_w > 0 && !ctx->resize_requested &&
+	/* The GFX surface is created at the capture size, so the client desktop must
+	 * match (surface ≤ desktop — see PLAN.md §4). Resize it to the capture size. */
+	if (ctx->cap_w > 0 &&
 	    ((int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) != ctx->cap_w ||
 	     (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) != ctx->cap_h))
 	{
+		/* We already asked once and the client came back still mismatched → it
+		 * refused/ignored the resize. Don't proceed into a broken (surface >
+		 * desktop) state; drop the connection with a clear reason. */
+		if (ctx->resize_requested)
+		{
+			wlog_error("peer: client refused resize to %dx%d (stayed %" PRIu32 "x%" PRIu32
+			           ") — disconnecting",
+			           ctx->cap_w, ctx->cap_h,
+			           freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
+			           freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+			return FALSE;
+		}
 		ctx->resize_requested = TRUE;
 		if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ctx->cap_w) ||
 		    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ctx->cap_h))
@@ -377,7 +388,7 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		if (ctx->caps_ready && !ctx->session && params->capture)
 		{
 			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surface_id,
-			                                    ctx->codec);
+			                                    ctx->codec, params->h264_bitrate_kbps);
 			wayrdp_capture_info    cinfo;
 			wayrdp_input_geometry  geom;
 			wayrdp_capture_info_get(params->capture, &cinfo);
