@@ -61,8 +61,11 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	s->width = info.width;
 	s->height = info.height;
 
-	wlog_info("session: streaming %dx%d (%s) to surface %u", info.width, info.height,
-	          codec == WAYRDP_CODEC_AVC420 ? "AVC420 / H.264" : "RemoteFX Progressive", surface_id);
+	const char* codec_label = codec == WAYRDP_CODEC_AVC420     ? "AVC420 / H.264"
+	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
+	                                                             : "RemoteFX Progressive";
+	wlog_info("session: streaming %dx%d (%s) to surface %u", info.width, info.height, codec_label,
+	          surface_id);
 	return s;
 }
 

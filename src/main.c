@@ -13,8 +13,12 @@
 #include "server.h"
 
 #ifdef WAYRDP_DIAGNOSTICS
+#include <freerdp/codec/clear.h>
+#include <freerdp/codec/color.h>
+
 #include "auth.h"
 #include "capture/capture.h"
+#include "encode/clearcodec.h"
 #include "input/input.h"
 #include "input/pointer.h"
 #endif
@@ -23,6 +27,23 @@
 #define WAYRDP_DEFAULT_PORT 3389
 
 static volatile sig_atomic_t g_stop = 0;
+
+/* Point stderr at `path` (append) so both our wlog_* output and FreeRDP's WLog —
+ * which all goes to stderr — land in one log file. dup2 (not freopen) keeps
+ * stderr valid if the open fails; line-buffered so `tail -f` sees lines live. */
+static int redirect_log(const char* path)
+{
+	FILE* f = fopen(path, "a");
+	if (!f)
+		return -1;
+	fflush(stderr);
+	int rc = dup2(fileno(f), STDERR_FILENO);
+	fclose(f); /* closes the temp fd; STDERR_FILENO keeps the duplicate */
+	if (rc < 0)
+		return -1;
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	return 0;
+}
 
 static void on_signal(int sig)
 {
@@ -41,6 +62,7 @@ static void usage(const char* argv0)
 	       "  --bind ADDR        Listen address (default: all interfaces)\n"
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
+	       "  --log FILE         Append all logs (ours + FreeRDP's) to FILE instead of stderr\n"
 	       "  --allow-user USER  Allow this user to connect (repeatable; default: the running "
 	       "user)\n"
 	       "  --pam-service NAME PAM service name (default: wayrdp)\n"
@@ -53,10 +75,13 @@ static void usage(const char* argv0)
 	       "monitor)\n"
 	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
 	       "  --h264-encoder ENC   AVC420 backend: auto|nvenc|vaapi|x264 (default: auto)\n"
+	       "  --codec CODEC        auto|clear — 'clear' forces lossless ClearCodec\n"
+	       "                       (pixel-perfect text; larger on photo/video content)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
+	       "  --clearcodec-test  Round-trip the ClearCodec encoder vs FreeRDP's decoder, exit\n"
 #endif
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
@@ -223,6 +248,101 @@ static int run_input_test(void)
 	wayrdp_input_close(in);
 	return 0;
 }
+
+/* Conformance self-test for the hand-written ClearCodec encoder: encode synthetic
+ * BGRx patterns, decode them through FreeRDP's clear_decompress (the same decoder
+ * mstsc/xfreerdp use), and assert the result is pixel-exact. One encoder + one
+ * decoder context across a frame sequence also exercises the seqNumber handshake. */
+static void cc_fill(uint8_t* buf, int w, int h, int stride, int pat)
+{
+	for (int y = 0; y < h; y++)
+	{
+		uint8_t* row = buf + (size_t)y * stride;
+		for (int x = 0; x < w; x++)
+		{
+			uint8_t* p = row + x * 4;
+			uint8_t  b, g, r;
+			switch (pat % 5)
+			{
+				case 0: b = 0; g = 0; r = 0xFF; break;                            /* solid */
+				case 1: b = (x & 1) ? 0xFF : 0; g = 0; r = (x & 1) ? 0 : 0xFF; break; /* stripes */
+				case 2: b = (uint8_t)y; g = (uint8_t)x; r = (uint8_t)(x + y); break;  /* gradient */
+				case 3: b = (uint8_t)(x * 7 + y * 13); g = (uint8_t)(x * 31 + y);
+				        r = (uint8_t)(y * 17 + x * 3); break;                     /* pseudo-random */
+				default: b = ((x / 8 + y / 8) & 1) ? 0xF0 : 0x10; g = b; r = b; break; /* checker */
+			}
+			p[0] = b; p[1] = g; p[2] = r; p[3] = 0xFF;
+		}
+	}
+}
+
+static int cc_case(int w, int h, int pat, int frames, const char* name)
+{
+	const int          stride = w * 4;
+	uint8_t*           in = malloc((size_t)stride * h);
+	uint8_t*           dec = malloc((size_t)stride * h);
+	wayrdp_clearcodec* enc = wayrdp_clearcodec_open(w, h);
+	CLEAR_CONTEXT*     dctx = clear_context_new(FALSE); /* FALSE = decompressor */
+	int                bad = 0;
+
+	if (!in || !dec || !enc || !dctx)
+		bad = 1;
+	for (int f = 0; !bad && f < frames; f++)
+	{
+		cc_fill(in, w, h, stride, pat + f);
+		const uint8_t* wire = NULL;
+		size_t         wlen = 0;
+		if (wayrdp_clearcodec_frame(enc, in, stride, &wire, &wlen) != 0)
+		{
+			bad = 1;
+			break;
+		}
+		if (clear_decompress(dctx, wire, (UINT32)wlen, (UINT32)w, (UINT32)h, dec,
+		                     PIXEL_FORMAT_BGRX32, (UINT32)stride, 0, 0, (UINT32)w, (UINT32)h,
+		                     NULL) != 0)
+		{
+			bad = 1;
+			break;
+		}
+		for (int y = 0; !bad && y < h; y++)
+			for (int x = 0; x < w; x++)
+			{
+				const uint8_t* a = in + (size_t)y * stride + x * 4;
+				const uint8_t* b = dec + (size_t)y * stride + x * 4;
+				if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
+				{
+					bad = 1;
+					break;
+				}
+			}
+	}
+
+	printf("  [%s] %s (%dx%d, %d frame%s)\n", bad ? "FAIL" : "ok  ", name, w, h, frames,
+	       frames == 1 ? "" : "s");
+	if (enc)
+		wayrdp_clearcodec_close(enc);
+	if (dctx)
+		clear_context_free(dctx);
+	free(in);
+	free(dec);
+	return bad;
+}
+
+static int run_clearcodec_test(void)
+{
+	int n_fail = 0;
+	n_fail += cc_case(4, 4, 0, 1, "solid");
+	n_fail += cc_case(16, 16, 1, 1, "stripes");
+	n_fail += cc_case(13, 7, 2, 1, "gradient-odd");
+	n_fail += cc_case(64, 64, 3, 1, "random");
+	n_fail += cc_case(1, 1, 0, 1, "single-pixel");
+	n_fail += cc_case(256, 1, 1, 1, "wide-row-u16-runs");
+	n_fail += cc_case(640, 480, 0, 5, "vga-seq");
+	n_fail += cc_case(32, 32, 2, 300, "seqnum-wrap-300");
+	n_fail += cc_case(2560, 1440, 3, 1, "fullhd-worstcase");
+	printf("clearcodec-test: %s\n", n_fail == 0 ? "ALL PASS" : "FAILURES");
+	return n_fail;
+}
 #endif /* WAYRDP_DIAGNOSTICS */
 
 int main(int argc, char** argv)
@@ -254,6 +374,7 @@ int main(int argc, char** argv)
 		OPT_CAPTURE_TEST,
 		OPT_INPUT_TEST,
 		OPT_AUTH_TEST,
+		OPT_CLEARCODEC_TEST,
 		OPT_ALLOW_USER,
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
@@ -263,6 +384,8 @@ int main(int argc, char** argv)
 		OPT_RESET_CONSENT,
 		OPT_H264_BITRATE,
 		OPT_H264_ENCODER,
+		OPT_CODEC,
+		OPT_LOG,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -278,10 +401,13 @@ int main(int argc, char** argv)
 		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
 		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
 		{ "h264-encoder", required_argument, NULL, OPT_H264_ENCODER },
+		{ "codec", required_argument, NULL, OPT_CODEC },
+		{ "log", required_argument, NULL, OPT_LOG },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
 		{ "auth-test", no_argument, NULL, OPT_AUTH_TEST },
+		{ "clearcodec-test", no_argument, NULL, OPT_CLEARCODEC_TEST },
 #endif
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
@@ -367,6 +493,12 @@ int main(int argc, char** argv)
 			case OPT_H264_ENCODER:
 				cfg.h264_encoder = wayrdp_h264_encoder_from_string(optarg);
 				break;
+			case OPT_CODEC:
+				cfg.codec_pref = wayrdp_codec_pref_from_string(optarg);
+				break;
+			case OPT_LOG:
+				cfg.log_path = optarg;
+				break;
 #ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
@@ -376,6 +508,8 @@ int main(int argc, char** argv)
 				break;
 			case OPT_AUTH_TEST:
 				return run_auth_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+			case OPT_CLEARCODEC_TEST:
+				return run_clearcodec_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);
@@ -421,6 +555,10 @@ int main(int argc, char** argv)
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
+
+	if (cfg.log_path && *cfg.log_path && redirect_log(cfg.log_path) != 0)
+		fprintf(stdout, "warning: could not open log file '%s' — logging to stderr\n",
+		        cfg.log_path);
 
 	wlog_info("wayrdp %s starting", WAYRDP_VERSION);
 

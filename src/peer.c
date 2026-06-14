@@ -282,6 +282,7 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	 * and the encoded frame matches the surface exactly (see PLAN.md §4). */
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
 	ctx->h264_encoder = params->h264_encoder;
+	ctx->codec_pref = params->codec_pref;
 	if (params->capture)
 	{
 		wayrdp_capture_info info;

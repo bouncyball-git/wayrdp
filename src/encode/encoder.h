@@ -6,15 +6,19 @@
 
 #include <freerdp/channels/rdpgfx.h>
 
-/* Encode subsystem. Two codecs share one interface (docs/PLAN.md §6, §7 Phase 8):
+/* Encode subsystem. Several codecs share one interface (docs/PLAN.md §6, §7):
  *  - RemoteFX Progressive (RDPGFX 0x0009) for clients that disable AVC (mobile).
  *  - AVC420 / H.264 (RDPGFX 0x000B) for desktop clients, via FreeRDP's
- *    h264_context (which selects a hardware/x264 backend internally). */
+ *    h264_context (which selects a hardware/x264 backend internally).
+ *  - ClearCodec (RDPGFX 0x0008) — lossless, pixel-perfect text/UI. Our own
+ *    encoder (clearcodec.c); FreeRDP ships only a decoder. Operator-selected,
+ *    since full-frame ClearCodec is large on photographic content. */
 
 typedef enum
 {
 	WAYRDP_CODEC_PROGRESSIVE,
 	WAYRDP_CODEC_AVC420,
+	WAYRDP_CODEC_CLEARCODEC,
 } wayrdp_codec;
 
 /* H.264 backend preference (AVC420 only). AUTO tries NVENC → VAAPI → x264. */
@@ -28,6 +32,18 @@ typedef enum
 
 /* Parse "auto"/"nvenc"/"vaapi"/"x264" (defaults to AUTO on anything else). */
 wayrdp_h264_encoder wayrdp_h264_encoder_from_string(const char* s);
+
+/* Operator codec preference (negotiation policy, not the wire codec itself).
+ * AUTO = AVC420 when a local H.264 backend exists, else Progressive (the mobile
+ * fallback). CLEAR = force lossless ClearCodec for pixel-perfect text. */
+typedef enum
+{
+	WAYRDP_CODEC_PREF_AUTO,
+	WAYRDP_CODEC_PREF_CLEAR,
+} wayrdp_codec_pref;
+
+/* Parse "auto"/"clear"/"clearcodec"/"lossless" (defaults to AUTO). */
+wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s);
 
 /* One encoded frame, ready to drop into an RDPGFX_SURFACE_COMMAND. */
 typedef struct

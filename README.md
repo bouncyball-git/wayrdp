@@ -28,6 +28,10 @@ the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
     tuned for sharp screen-content text.
   - **RemoteFX Progressive** for clients that disable AVC (e.g. the MS mobile
     client), with the **v8.1 caps clamp** that avoids the `0xD06` abort.
+  - **ClearCodec** (lossless, pixel-perfect text) via `--codec clear` — a
+    from-scratch encoder (FreeRDP ships only a decoder), verified byte-for-byte
+    against FreeRDP's `clear_decompress`. Whole-frame today; the per-region
+    multi-codec scheduler is planned in [docs/MULTICODEC.md](docs/MULTICODEC.md).
 - **Input** via a `uinput` virtual keyboard + absolute pointer, with
   multi-monitor / HiDPI-correct pointer mapping (the device is ranged to the
   whole logical desktop; RDP coords map into the captured output's sub-rect).
@@ -111,6 +115,7 @@ wayrdp --port 3389                       # TLS-only + PAM, lock on disconnect
 wayrdp --allow-user alice --allow-user bob
 wayrdp --h264-encoder nvenc              # force NVENC (else auto: nvenc→vaapi→x264)
 wayrdp --h264-bitrate 8000               # cap AVC420 at 8 Mbps (0 = auto)
+wayrdp --codec clear                     # force lossless ClearCodec (sharp text)
 ```
 
 Connect from any RDP client, e.g.:
@@ -125,7 +130,8 @@ file. See `wayrdp --help` and `packaging/wayrdp.conf.example`.
 ### Diagnostics (dev builds)
 
 `--capture-test` (grab frames → PPM), `--input-test` (inject a cursor/keyboard
-sequence), `--auth-test` (exercise the ownership state machine).
+sequence), `--auth-test` (exercise the ownership state machine),
+`--clearcodec-test` (round-trip the ClearCodec encoder against FreeRDP's decoder).
 
 ## Runtime requirements
 

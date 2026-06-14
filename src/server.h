@@ -10,6 +10,7 @@ typedef struct
 	const char* bind;       /* listen address, NULL = all interfaces */
 	int         port;       /* listen port */
 	const char* token_path; /* portal restore-token cache path */
+	const char* log_path;   /* if set, redirect stderr (our log + FreeRDP WLog) here */
 
 	/* Access control (see auth.h). */
 	const char* const* allow_users;   /* NULL-terminated allowlist (NULL = allow any) */
@@ -20,6 +21,7 @@ typedef struct
 	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */
 	int                 h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
 	wayrdp_h264_encoder h264_encoder;      /* AVC420 backend (auto/nvenc/vaapi/x264) */
+	wayrdp_codec_pref   codec_pref;        /* AUTO, or force lossless ClearCodec */
 
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;

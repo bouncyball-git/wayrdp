@@ -12,6 +12,7 @@ static char s_bind[256];
 static char s_token[1024];
 static char s_pam[128];
 static char s_ntlm[1024];
+static char s_log[1024];
 static char s_allow[32][256];
 static int  s_allow_used;
 
@@ -61,6 +62,10 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->h264_bitrate_kbps = (int)strtol(val, NULL, 10);
 	else if (strcmp(key, "h264-encoder") == 0)
 		cfg->h264_encoder = wayrdp_h264_encoder_from_string(val);
+	else if (strcmp(key, "codec") == 0)
+		cfg->codec_pref = wayrdp_codec_pref_from_string(val);
+	else if (strcmp(key, "log") == 0)
+		cfg->log_path = stash(s_log, sizeof(s_log), val);
 	else if (strcmp(key, "allow-user") == 0)
 	{
 		if (*allow_n < allow_cap - 1 && s_allow_used < (int)(sizeof(s_allow) / sizeof(s_allow[0])))

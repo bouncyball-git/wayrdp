@@ -71,12 +71,24 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 	return TRUE;
 }
 
+static const char* codec_name(wayrdp_codec codec)
+{
+	switch (codec)
+	{
+		case WAYRDP_CODEC_AVC420: return "AVC420";
+		case WAYRDP_CODEC_CLEARCODEC: return "ClearCodec";
+		default: return "Progressive";
+	}
+}
+
 /* Finish caps negotiation: stash flags into settings, send CapsConfirm, set up
- * the surface. `caps` is the (mutable) capset we will confirm. */
+ * the surface. `caps` is the (mutable) capset we will confirm; `codec` is the
+ * wire codec we will stream over it. */
 static UINT gfx_confirm(RdpgfxServerContext* context, wayrdp_peer_context* ctx, RDPGFX_CAPSET* caps,
-                        BOOL h264)
+                        wayrdp_codec codec)
 {
 	rdpSettings* settings = context->rdpcontext->settings;
+	const BOOL   h264 = (codec == WAYRDP_CODEC_AVC420);
 
 	if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, h264) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE) ||
@@ -95,10 +107,32 @@ static UINT gfx_confirm(RdpgfxServerContext* context, wayrdp_peer_context* ctx, 
 		return rc;
 	}
 	wlog_info("gfx: confirmed caps v0x%08" PRIX32 " (%s, flags 0x%08" PRIX32 ")", caps->version,
-	          h264 ? "AVC420" : "Progressive", caps->flags);
+	          codec_name(codec), caps->flags);
 
+	ctx->codec = codec;
 	ctx->caps_ready = TRUE;
 	return gfx_setup_surface(ctx) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
+}
+
+/* Confirm a non-AVC capset clamped to v8.1/v8.0 (avoids the 0xD06 abort) and
+ * stream `codec` (Progressive or ClearCodec — both ride a v8.x capset). */
+static UINT gfx_confirm_v8(RdpgfxServerContext* context, wayrdp_peer_context* ctx,
+                           const RDPGFX_CAPS_ADVERTISE_PDU* adv, wayrdp_codec codec)
+{
+	static const UINT32 prefer[] = { RDPGFX_CAPVERSION_81, RDPGFX_CAPVERSION_8 };
+	for (size_t p = 0; p < ARRAYSIZE(prefer); p++)
+	{
+		for (UINT16 i = 0; i < adv->capsSetCount; i++)
+		{
+			if (adv->capsSets[i].version != prefer[p])
+				continue;
+			RDPGFX_CAPSET caps = adv->capsSets[i];
+			caps.flags &= ~RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+			return gfx_confirm(context, ctx, &caps, codec);
+		}
+	}
+	wlog_error("gfx: client advertised no usable v8.x capset");
+	return CHANNEL_RC_UNSUPPORTED_VERSION;
 }
 
 /* Codec negotiation, including the 0xD06 fix. Desktop clients advertise a 10.x
@@ -111,6 +145,12 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
                                const RDPGFX_CAPS_ADVERTISE_PDU* adv)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
+
+	/* Operator forced ClearCodec (lossless, pixel-perfect text). ClearCodec is a
+	 * mandatory EGFX codec, so any GFX-capable client decodes it; clamp to a v8.x
+	 * capset (avoids 0xD06) and stream it regardless of AVC support. */
+	if (ctx->codec_pref == WAYRDP_CODEC_PREF_CLEAR)
+		return gfx_confirm_v8(context, ctx, adv, WAYRDP_CODEC_CLEARCODEC);
 
 	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC.
 	 * Probe the encoder at the real surface size so a confirmed AVC420 cap is
@@ -133,28 +173,12 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 		{
 			RDPGFX_CAPSET caps = *best;
 			caps.flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
-			ctx->codec = WAYRDP_CODEC_AVC420;
-			return gfx_confirm(context, ctx, &caps, TRUE);
+			return gfx_confirm(context, ctx, &caps, WAYRDP_CODEC_AVC420);
 		}
 	}
 
-	/* Otherwise clamp to v8.1/v8.0 and stream Progressive (avoids 0xD06). */
-	static const UINT32 prefer[] = { RDPGFX_CAPVERSION_81, RDPGFX_CAPVERSION_8 };
-	for (size_t p = 0; p < ARRAYSIZE(prefer); p++)
-	{
-		for (UINT16 i = 0; i < adv->capsSetCount; i++)
-		{
-			if (adv->capsSets[i].version != prefer[p])
-				continue;
-			RDPGFX_CAPSET caps = adv->capsSets[i];
-			caps.flags &= ~RDPGFX_CAPS_FLAG_AVC420_ENABLED;
-			ctx->codec = WAYRDP_CODEC_PROGRESSIVE;
-			return gfx_confirm(context, ctx, &caps, FALSE);
-		}
-	}
-
-	wlog_error("gfx: client advertised no usable capset");
-	return CHANNEL_RC_UNSUPPORTED_VERSION;
+	/* Otherwise clamp to v8.x and stream Progressive (the mobile fallback). */
+	return gfx_confirm_v8(context, ctx, adv, WAYRDP_CODEC_PROGRESSIVE);
 }
 
 static UINT gfx_frame_acknowledge(RdpgfxServerContext*                context,

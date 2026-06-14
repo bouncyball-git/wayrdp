@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "clearcodec.h"
 #include "encoder.h"
 #include "h264.h"
 #include "progressive.h"
@@ -19,6 +20,14 @@ wayrdp_h264_encoder wayrdp_h264_encoder_from_string(const char* s)
 	return WAYRDP_H264_AUTO;
 }
 
+wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s)
+{
+	if (s && (strcmp(s, "clear") == 0 || strcmp(s, "clearcodec") == 0 ||
+	          strcmp(s, "lossless") == 0))
+		return WAYRDP_CODEC_PREF_CLEAR;
+	return WAYRDP_CODEC_PREF_AUTO;
+}
+
 /* Dispatches the public encoder interface to the per-codec implementations
  * (progressive.c / h264.c). */
 struct wayrdp_encoder
@@ -28,6 +37,7 @@ struct wayrdp_encoder
 	{
 		wayrdp_progressive* prog;
 		wayrdp_h264*        h264;
+		wayrdp_clearcodec*  clear;
 	} u;
 	RDPGFX_AVC420_BITMAP_STREAM avc420; /* filled per-frame for AVC420 */
 };
@@ -40,23 +50,26 @@ wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, i
 		return NULL;
 	enc->codec = codec;
 
-	if (codec == WAYRDP_CODEC_AVC420)
+	BOOL ok;
+	switch (codec)
 	{
-		enc->u.h264 = wayrdp_h264_open(width, height, bitrate_kbps, h264_enc);
-		if (!enc->u.h264)
-		{
-			free(enc);
-			return NULL; /* caller falls back to progressive */
-		}
+		case WAYRDP_CODEC_AVC420:
+			enc->u.h264 = wayrdp_h264_open(width, height, bitrate_kbps, h264_enc);
+			ok = enc->u.h264 != NULL; /* caller falls back to progressive */
+			break;
+		case WAYRDP_CODEC_CLEARCODEC:
+			enc->u.clear = wayrdp_clearcodec_open(width, height);
+			ok = enc->u.clear != NULL;
+			break;
+		default:
+			enc->u.prog = wayrdp_progressive_open(width, height);
+			ok = enc->u.prog != NULL;
+			break;
 	}
-	else
+	if (!ok)
 	{
-		enc->u.prog = wayrdp_progressive_open(width, height);
-		if (!enc->u.prog)
-		{
-			free(enc);
-			return NULL;
-		}
+		free(enc);
+		return NULL;
 	}
 	return enc;
 }
@@ -78,10 +91,21 @@ int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
 
 	const uint8_t* data = NULL;
 	size_t         len = 0;
-	int            rc = wayrdp_progressive_frame(enc->u.prog, bgrx, stride, &data, &len);
-	if (rc != 0)
-		return rc;
-	out->codec_id = RDPGFX_CODECID_CAPROGRESSIVE;
+	int            rc;
+	if (enc->codec == WAYRDP_CODEC_CLEARCODEC)
+	{
+		rc = wayrdp_clearcodec_frame(enc->u.clear, bgrx, stride, &data, &len);
+		if (rc != 0)
+			return rc;
+		out->codec_id = RDPGFX_CODECID_CLEARCODEC;
+	}
+	else
+	{
+		rc = wayrdp_progressive_frame(enc->u.prog, bgrx, stride, &data, &len);
+		if (rc != 0)
+			return rc;
+		out->codec_id = RDPGFX_CODECID_CAPROGRESSIVE;
+	}
 	out->data = data;
 	out->length = len;
 	out->extra = NULL;
@@ -92,9 +116,11 @@ void wayrdp_encoder_close(wayrdp_encoder* enc)
 {
 	if (!enc)
 		return;
-	if (enc->codec == WAYRDP_CODEC_AVC420)
-		wayrdp_h264_close(enc->u.h264);
-	else
-		wayrdp_progressive_close(enc->u.prog);
+	switch (enc->codec)
+	{
+		case WAYRDP_CODEC_AVC420: wayrdp_h264_close(enc->u.h264); break;
+		case WAYRDP_CODEC_CLEARCODEC: wayrdp_clearcodec_close(enc->u.clear); break;
+		default: wayrdp_progressive_close(enc->u.prog); break;
+	}
 	free(enc);
 }

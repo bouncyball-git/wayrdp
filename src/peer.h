@@ -21,6 +21,7 @@ typedef struct
 	const char*                  ntlm_sam;          /* NLA NTLM SAM file; NULL = TLS-only + PAM */
 	int                          h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
 	wayrdp_h264_encoder          h264_encoder;      /* AVC420 backend preference */
+	wayrdp_codec_pref            codec_pref;        /* AUTO, or force ClearCodec */
 	wayrdp_capture*              capture;      /* shared live capture, NULL if unavailable */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
@@ -38,6 +39,7 @@ typedef struct
 	UINT16               surface_id;
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
 	wayrdp_codec         codec;        /* negotiated codec (set at CapsConfirm) */
+	wayrdp_codec_pref    codec_pref;   /* operator preference (from params) */
 	wayrdp_h264_encoder  h264_encoder; /* AVC420 backend preference (from params) */
 	wayrdp_session*      session;      /* owned; created once GFX is ready */
 	wayrdp_input*        input;        /* owned; uinput device (NULL if unavailable) */

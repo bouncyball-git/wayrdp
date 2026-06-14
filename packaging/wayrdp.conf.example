@@ -5,6 +5,7 @@
 # --- Network ---
 # bind = 0.0.0.0          # listen address (default: all interfaces)
 port = 3389
+# log = /var/log/wayrdp.log   # append all logs (ours + FreeRDP's) here (default: stderr)
 
 # --- Access control ---
 # Who may connect (repeatable). Defaults to the user wayrdp runs as.
@@ -25,6 +26,10 @@ reconnect-window = 30
 h264-encoder = auto
 # Bitrate in kbps, 0 = auto (scaled to the resolution, ~16.6 Mbps at 1440p).
 h264-bitrate = 0
+# Codec selection: auto | clear.  auto = AVC420 (desktop) / Progressive (mobile).
+# 'clear' forces lossless ClearCodec for pixel-perfect text/UI — sharp, but much
+# larger on photographic or video content (no region scheduler yet).
+codec = auto
 
 # --- Security ---
 # Enable NLA by pointing at an NTLM SAM file (otherwise TLS-only + PAM).
