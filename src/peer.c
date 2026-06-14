@@ -12,6 +12,8 @@
 #include <winpr/wtsapi.h>
 
 #include "gfx.h"
+#include "input/input.h"
+#include "input/pointer.h"
 #include "log.h"
 #include "peer.h"
 #include "session.h"
@@ -45,6 +47,11 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 		wayrdp_session_stop(c->session);
 		c->session = NULL;
 	}
+	if (c->input)
+	{
+		wayrdp_input_close(c->input);
+		c->input = NULL;
+	}
 	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
 		WTSCloseServer(c->vcm);
@@ -57,6 +64,57 @@ static BOOL peer_capabilities(freerdp_peer* client)
 	return TRUE;
 }
 
+/* ---- FreeRDP input callbacks → uinput. ctx->input is NULL until streaming
+ * starts, so all of these no-op safely before then. ---- */
+
+static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	if (ctx->input)
+		wayrdp_input_key(ctx->input, code, (flags & KBD_FLAGS_EXTENDED) != 0,
+		                 (flags & KBD_FLAGS_RELEASE) == 0);
+	return TRUE;
+}
+
+static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	if (!ctx->input)
+		return TRUE;
+
+	if (flags & PTR_FLAGS_MOVE)
+		wayrdp_input_motion(ctx->input, x, y);
+
+	const BOOL down = (flags & PTR_FLAGS_DOWN) != 0;
+	if (flags & PTR_FLAGS_BUTTON1) /* left */
+		wayrdp_input_button(ctx->input, 1, down);
+	if (flags & PTR_FLAGS_BUTTON2) /* right */
+		wayrdp_input_button(ctx->input, 3, down);
+	if (flags & PTR_FLAGS_BUTTON3) /* middle */
+		wayrdp_input_button(ctx->input, 2, down);
+
+	if (flags & PTR_FLAGS_WHEEL)
+		wayrdp_input_button(ctx->input, (flags & PTR_FLAGS_WHEEL_NEGATIVE) ? 5 : 4, TRUE);
+	if (flags & PTR_FLAGS_HWHEEL)
+		wayrdp_input_button(ctx->input, (flags & PTR_FLAGS_WHEEL_NEGATIVE) ? 6 : 7, TRUE);
+	return TRUE;
+}
+
+static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	(void)x;
+	(void)y;
+	if (!ctx->input)
+		return TRUE;
+	const BOOL down = (flags & PTR_XFLAGS_DOWN) != 0;
+	if (flags & PTR_XFLAGS_BUTTON1) /* X1 */
+		wayrdp_input_button(ctx->input, 8, down);
+	if (flags & PTR_XFLAGS_BUTTON2) /* X2 */
+		wayrdp_input_button(ctx->input, 9, down);
+	return TRUE;
+}
+
 static BOOL peer_post_connect(freerdp_peer* client)
 {
 	rdpSettings* settings = client->context->settings;
@@ -65,6 +123,11 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),
 	          freerdp_settings_get_uint32(settings, FreeRDP_ColorDepth));
+
+	rdpInput* input = client->context->input;
+	input->KeyboardEvent = peer_keyboard_event;
+	input->MouseEvent = peer_mouse_event;
+	input->ExtendedMouseEvent = peer_ext_mouse_event;
 
 	return wayrdp_gfx_init((wayrdp_peer_context*)client->context);
 }
@@ -244,9 +307,17 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		}
 
 		/* Once GFX is ready, start the capture→encode→send session and push a
-		 * frame each iteration (throttled by frame-ack flow control). */
+		 * frame each iteration (throttled by frame-ack flow control). The uinput
+		 * device is brought up alongside it (input is best-effort). */
 		if (ctx->caps_ready && !ctx->session && params->capture)
+		{
 			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surface_id);
+			wayrdp_capture_info    cinfo;
+			wayrdp_input_geometry  geom;
+			wayrdp_capture_info_get(params->capture, &cinfo);
+			wayrdp_pointer_geometry(&cinfo, &geom);
+			ctx->input = wayrdp_input_open(&geom);
+		}
 		if (ctx->session && wayrdp_session_tick(ctx->session) < 0)
 		{
 			wlog_error("peer: streaming failed");

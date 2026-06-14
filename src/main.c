@@ -6,6 +6,8 @@
 #include <time.h>
 
 #include "capture/capture.h"
+#include "input/input.h"
+#include "input/pointer.h"
 #include "log.h"
 #include "server.h"
 
@@ -31,6 +33,7 @@ static void usage(const char* argv0)
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
+	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
 	       argv0, WAYRDP_DEFAULT_PORT);
@@ -102,6 +105,56 @@ static int run_capture_test(const char* token_path, int frames)
 	return rc;
 }
 
+/* Inject a recognizable cursor + keyboard sequence so injection can be confirmed
+ * visually. Focus a text editor before running. Verifies the Phase 5 input path. */
+static int run_input_test(void)
+{
+	int dw = 0, dh = 0;
+	if (wayrdp_pointer_desktop_size(&dw, &dh) != 0)
+	{
+		wlog_error("input-test: could not query desktop size (kscreen-doctor)");
+		return 1;
+	}
+	/* Treat the whole desktop as the target: RDP coords == logical coords here. */
+	wayrdp_input_geometry g = {
+		.desk_w = dw, .desk_h = dh, .out_x = 0, .out_y = 0,
+		.out_w = dw, .out_h = dh, .surface_w = dw, .surface_h = dh,
+	};
+	wayrdp_input* in = wayrdp_input_open(&g);
+	if (!in)
+		return 1;
+
+	wlog_info("input-test: moving cursor to centre of %dx%d desktop in 2s — watch your screen", dw,
+	          dh);
+	struct timespec one_s = { .tv_sec = 1 };
+	nanosleep(&one_s, NULL);
+	nanosleep(&one_s, NULL);
+
+	/* Trace a small diamond around the centre so the motion is unmistakable. */
+	const int cx = dw / 2, cy = dh / 2, r = dh / 6;
+	const int pts[5][2] = { { cx, cy }, { cx, cy - r }, { cx + r, cy }, { cx, cy + r }, { cx - r, cy } };
+	for (int i = 0; i < 5; i++)
+	{
+		wayrdp_input_motion(in, pts[i][0], pts[i][1]);
+		nanosleep(&(struct timespec){ .tv_nsec = 400 * 1000000L }, NULL);
+	}
+
+	/* Type "wayrdp ok" via AT set-1 scancodes (focus a text field to see it). */
+	wlog_info("input-test: typing 'wayrdp ok' — focus a text editor now");
+	nanosleep(&one_s, NULL);
+	const int keys[] = { 0x11, 0x1E, 0x15, 0x13, 0x20, 0x19, 0x39, 0x18, 0x25 }; /* w a y r d p _ o k */
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+	{
+		wayrdp_input_key(in, keys[i], false, true);
+		wayrdp_input_key(in, keys[i], false, false);
+		nanosleep(&(struct timespec){ .tv_nsec = 120 * 1000000L }, NULL);
+	}
+
+	wlog_info("input-test: done");
+	wayrdp_input_close(in);
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	wayrdp_server_config cfg = {
@@ -113,16 +166,20 @@ int main(int argc, char** argv)
 	const char* token_path = NULL;
 	int         capture_test = 0;
 
+	int input_test = 0;
+
 	enum
 	{
 		OPT_TOKEN = 256,
 		OPT_CAPTURE_TEST,
+		OPT_INPUT_TEST,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
 		{ "port", required_argument, NULL, 'p' },
 		{ "token", required_argument, NULL, OPT_TOKEN },
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
+		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
 		{ "version", no_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 },
@@ -153,6 +210,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
+				break;
+			case OPT_INPUT_TEST:
+				input_test = 1;
 				break;
 			case 'V':
 				printf("wayrdp %s\n", WAYRDP_VERSION);
@@ -191,6 +251,8 @@ int main(int argc, char** argv)
 
 	if (capture_test)
 		return run_capture_test(token_path, 30) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+	if (input_test)
+		return run_input_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
 	cfg.token_path = token_path;
 	int rc = wayrdp_server_run(&cfg);

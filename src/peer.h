@@ -9,6 +9,7 @@
 #include <freerdp/server/rdpgfx.h>
 
 #include "capture/capture.h"
+#include "input/input.h"
 #include "session.h"
 
 /* Shared, process-lifetime parameters handed to every peer thread via
@@ -34,6 +35,7 @@ typedef struct
 	UINT16               surface_id;
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
 	wayrdp_session*      session;      /* owned; created once GFX is ready */
+	wayrdp_input*        input;        /* owned; uinput device (NULL if unavailable) */
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

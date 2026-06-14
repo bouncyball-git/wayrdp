@@ -45,7 +45,8 @@ add_executable(wayrdp
 	src/capture/capture.c
 	src/capture/portal.c
 	src/capture/pipewire.c
-	src/input/input.c
+	src/input/uinput.c
+	src/input/pointer.c
 	src/encode/progressive.c
 )
 
