@@ -69,7 +69,7 @@ static void usage(const char* argv0)
 	       "  --pam-service NAME PAM service name (default: wayrdp)\n"
 	       "  --reconnect-window S  Hold the session S seconds for the owner to reconnect "
 	       "(default: 30)\n"
-	       "  --no-lock          Don't lock the desktop on disconnect (default: lock it)\n"
+	       "  --lock-on-release  Lock the desktop on disconnect (default: leave it unlocked)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
 	       "  --reset-consent    Forget the saved portal consent and re-prompt (to pick a "
@@ -410,7 +410,7 @@ int main(int argc, char** argv)
 		.port = WAYRDP_DEFAULT_PORT,
 		.pam_service = "wayrdp",
 		.reconnect_window_s = 30,
-		.lock_on_release = 1, /* secure default: lock the desktop on disconnect */
+		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
 		.stop = &g_stop,
 	};
 
@@ -437,7 +437,7 @@ int main(int argc, char** argv)
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
 		OPT_LOGOUT_ON_RELEASE,
-		OPT_NO_LOCK,
+		OPT_LOCK_ON_RELEASE,
 		OPT_NTLM_SAM,
 		OPT_RESET_CONSENT,
 		OPT_H264_BITRATE,
@@ -454,7 +454,7 @@ int main(int argc, char** argv)
 		{ "pam-service", required_argument, NULL, OPT_PAM_SERVICE },
 		{ "reconnect-window", required_argument, NULL, OPT_RECONNECT },
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
-		{ "no-lock", no_argument, NULL, OPT_NO_LOCK },
+		{ "lock-on-release", no_argument, NULL, OPT_LOCK_ON_RELEASE },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
 		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
 		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
@@ -536,8 +536,8 @@ int main(int argc, char** argv)
 			case OPT_LOGOUT_ON_RELEASE:
 				cfg.logout_on_release = 1;
 				break;
-			case OPT_NO_LOCK:
-				cfg.lock_on_release = 0;
+			case OPT_LOCK_ON_RELEASE:
+				cfg.lock_on_release = 1;
 				break;
 			case OPT_NTLM_SAM:
 				cfg.ntlm_sam = optarg;

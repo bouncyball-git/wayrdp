@@ -52,8 +52,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->pam_service = stash(s_pam, sizeof(s_pam), val);
 	else if (strcmp(key, "reconnect-window") == 0)
 		cfg->reconnect_window_s = (int)strtol(val, NULL, 10);
-	else if (strcmp(key, "no-lock") == 0)
-		cfg->lock_on_release = parse_bool(val) ? 0 : 1;
+	else if (strcmp(key, "lock-on-release") == 0)
+		cfg->lock_on_release = parse_bool(val);
 	else if (strcmp(key, "logout-on-release") == 0)
 		cfg->logout_on_release = parse_bool(val);
 	else if (strcmp(key, "ntlm-sam") == 0)

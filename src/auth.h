@@ -17,8 +17,10 @@ typedef struct
 	const char*        pam_service; /* PAM service name (e.g. "wayrdp") */
 	int                reconnect_window_s; /* grace period to hold the session for the owner */
 	/* Action when the owner disconnects (active connections reach 0):
-	 *  - lock_on_release  (default true): loginctl lock-session — the secure default,
-	 *    protects the physical screen and forces re-auth on reconnect, keeps state.
+	 *  - default (both false): leave the session as-is — the local desktop keeps
+	 *    running unlocked; reconnect within the grace window resumes without re-auth.
+	 *  - lock_on_release: loginctl lock-session — opt-in hardening that protects the
+	 *    physical screen and forces re-auth on reconnect, while keeping session state.
 	 *  - logout_on_release: loginctl terminate-user — destructive, for multi-user
 	 *    setups only; takes precedence over locking when set. */
 	bool lock_on_release;

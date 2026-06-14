@@ -73,7 +73,7 @@ static bool pam_check(const char* service, const char* user, const char* passwor
 static const char* const* g_allow;
 static const char*        g_pam_service = "wayrdp";
 static int                g_reconnect_window_s = 30;
-static bool               g_lock_on_release = true;
+static bool               g_lock_on_release = false;
 static bool               g_logout_on_release;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;

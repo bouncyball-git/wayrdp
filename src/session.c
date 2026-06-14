@@ -152,7 +152,9 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 		wlog_error("session: EndFrame failed");
 		return -1;
 	}
-	wlog_info("session: frame %u (%d rects, %zu bytes), last ack %u", fid, n, total, s->last_ack);
+	if (fid % 60 == 0)
+		wlog_info("session: %u frames sent, last ack %u (%d rects, %zu bytes)", fid, s->last_ack, n,
+		          total);
 	return 0;
 }
 

@@ -16,7 +16,7 @@ typedef struct
 	const char* const* allow_users;   /* NULL-terminated allowlist (NULL = allow any) */
 	const char*        pam_service;   /* PAM service name (default "wayrdp") */
 	int                reconnect_window_s;
-	int                lock_on_release;   /* loginctl lock-session on release (default 1) */
+	int                lock_on_release;   /* loginctl lock-session on release (default 0) */
 	int                logout_on_release; /* loginctl terminate-user on release */
 	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */
 	int                 h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */

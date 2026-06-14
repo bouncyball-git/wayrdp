@@ -6,7 +6,7 @@
 #include "server.h"
 
 /* Load a wayrdp.conf into `cfg`. Keys are the long CLI flag names (bind, port,
- * allow-user, pam-service, reconnect-window, no-lock, logout-on-release,
+ * allow-user, pam-service, reconnect-window, lock-on-release, logout-on-release,
  * ntlm-sam, token); CLI arguments parsed afterward override file values. Lines
  * are "key = value" or "key value"; '#' starts a comment; allow-user is
  * repeatable. String values are kept in static storage for the process lifetime.

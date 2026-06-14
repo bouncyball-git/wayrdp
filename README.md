@@ -37,8 +37,9 @@ the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
   multi-monitor / HiDPI-correct pointer mapping (the device is ranged to the
   whole logical desktop; RDP coords map into the captured output's sub-rect).
 - **Auth & session model** — PAM password auth, an admin-user allowlist, a
-  single active owner with a reconnect window, and **lock-on-disconnect**
-  (`loginctl lock-session`) by default.
+  single active owner with a reconnect window. On disconnect the session is left
+  running as-is by default; `--lock-on-release` opts into
+  `loginctl lock-session` to protect the physical screen.
 - **Packaging** — PAM service, udev rule, systemd *user* service, a config file
   (keys == CLI flags), and `install.sh` / `uninstall.sh`.
 
@@ -112,7 +113,8 @@ to re-pick a monitor.
 ## Usage
 
 ```bash
-wayrdp --port 3389                       # TLS-only + PAM, lock on disconnect
+wayrdp --port 3389                       # TLS-only + PAM, leave session unlocked on disconnect
+wayrdp --lock-on-release                 # lock the desktop when the owner disconnects
 wayrdp --allow-user alice --allow-user bob
 wayrdp --h264-encoder nvenc              # force NVENC (else auto: nvenc→vaapi→x264)
 wayrdp --h264-bitrate 8000               # cap AVC420 at 8 Mbps (0 = auto)

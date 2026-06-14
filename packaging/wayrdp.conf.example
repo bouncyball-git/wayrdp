@@ -16,9 +16,10 @@ pam-service = wayrdp
 # Hold the session this many seconds for the owner to reconnect after a drop.
 reconnect-window = 30
 
-# On disconnect: lock the desktop (default). Uncomment one to change:
-# no-lock = false           # leave the desktop unlocked, just free the RDP slot
-# logout-on-release = false # terminate the session instead (multi-user/kiosk only)
+# On disconnect the session is left as-is by default (desktop keeps running
+# unlocked; reconnect within the window resumes). Uncomment one to harden:
+# lock-on-release = true    # loginctl lock-session — protect the physical screen
+# logout-on-release = true  # terminate the session instead (multi-user/kiosk only)
 
 # --- Encoding (AVC420 / H.264 for desktop clients) ---
 # Backend: auto | nvenc | vaapi | x264.  auto = NVENC -> VAAPI -> x264.
