@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "../encode/damage.h" /* wayrdp_rect */
+#include "capture.h"          /* wayrdp_cursor_state */
 
 /* PipeWire data plane: attach a pw_stream to the portal-provided node and
  * deliver packed 32-bit BGRx frames. The pw thread loop owns all callbacks; the
@@ -32,6 +33,10 @@ int wayrdp_pw_damage(wayrdp_pw* p, wayrdp_rect* out, int max, int* full);
  * new frame has arrived (a consumer connecting onto an idle, undamaged screen).
  * One-shot: cleared once that grab is served. */
 void wayrdp_pw_request_full(wayrdp_pw* p);
+
+/* Cursor (SPA_META_Cursor) accessors — see the capture.h equivalents. */
+void wayrdp_pw_cursor(wayrdp_pw* p, wayrdp_cursor_state* out);
+int  wayrdp_pw_cursor_shape(wayrdp_pw* p, uint8_t* dst, int dst_cap);
 
 void wayrdp_pw_close(wayrdp_pw* p);
 

@@ -58,8 +58,95 @@ struct wayrdp_pw
 	int         grab_dmg_n;
 	int         grab_dmg_full;
 
+	/* Cursor (SPA_META_Cursor), mutex-guarded. The compositor reports position every
+	 * buffer and a new shape bitmap only when it changes (keyed by spa id). We store
+	 * the latest position and the converted BGRA shape; the consumer (peer) forwards
+	 * them as RDP pointer updates. cur_pos_seq bumps on move, cur_shape_seq on reshape
+	 * so the peer can detect each without holding the lock while it sends. */
+	int      cur_present;   /* a cursor has been seen at least once */
+	int      cur_x, cur_y;  /* position in capture pixels */
+	int      cur_hx, cur_hy;/* hotspot within the shape */
+	int      cur_w, cur_h;  /* shape dimensions */
+	uint32_t cur_id;        /* spa cursor id of the current shape */
+	uint64_t cur_pos_seq;   /* bumps whenever position changes */
+	uint64_t cur_shape_seq; /* bumps whenever the shape bitmap changes */
+	uint8_t* cur_bgra;      /* current shape, BGRA top-down, cur_w*cur_h*4 */
+	size_t   cur_bgra_cap;
+
 	pthread_mutex_t mu;
 };
+
+/* Convert one row-major cursor bitmap of `fmt` into packed BGRA (the order RDP's
+ * 32bpp color pointer wants, little-endian B,G,R,A). Returns 0 on success. */
+static int cursor_to_bgra(struct wayrdp_pw* c, uint32_t fmt, int w, int h, int src_stride,
+                          const uint8_t* src)
+{
+	const size_t need = (size_t)w * h * 4;
+	if (c->cur_bgra_cap < need)
+	{
+		uint8_t* nb = realloc(c->cur_bgra, need);
+		if (!nb)
+			return -1;
+		c->cur_bgra = nb;
+		c->cur_bgra_cap = need;
+	}
+	for (int y = 0; y < h; y++)
+	{
+		const uint8_t* s = src + (size_t)y * src_stride;
+		uint8_t*       d = c->cur_bgra + (size_t)y * w * 4;
+		for (int x = 0; x < w; x++, s += 4, d += 4)
+		{
+			uint8_t r, g, b, a;
+			switch (fmt)
+			{
+				case SPA_VIDEO_FORMAT_RGBA: r = s[0], g = s[1], b = s[2], a = s[3]; break;
+				case SPA_VIDEO_FORMAT_ARGB: a = s[0], r = s[1], g = s[2], b = s[3]; break;
+				case SPA_VIDEO_FORMAT_ABGR: a = s[0], b = s[1], g = s[2], r = s[3]; break;
+				case SPA_VIDEO_FORMAT_BGRA:
+				default: b = s[0], g = s[1], r = s[2], a = s[3]; break;
+			}
+			d[0] = b, d[1] = g, d[2] = r, d[3] = a;
+		}
+	}
+	return 0;
+}
+
+/* Read SPA_META_Cursor from the buffer and update the stored cursor state. Called
+ * under mu, on every buffer (even unchanged frames) so pointer moves stay live. */
+static void cursor_update(struct wayrdp_pw* c, struct spa_buffer* buf)
+{
+	struct spa_meta_cursor* mc = spa_buffer_find_meta_data(buf, SPA_META_Cursor, sizeof(*mc));
+	if (!mc || !spa_meta_cursor_is_valid(mc))
+		return; /* id 0 == no new cursor data this buffer; keep prior state */
+
+	c->cur_present = 1;
+	if (mc->position.x != c->cur_x || mc->position.y != c->cur_y)
+	{
+		c->cur_x = mc->position.x;
+		c->cur_y = mc->position.y;
+		c->cur_pos_seq++;
+	}
+
+	if (mc->bitmap_offset < sizeof(*mc))
+		return; /* no new bitmap this buffer */
+	struct spa_meta_bitmap* bm = SPA_PTROFF(mc, mc->bitmap_offset, struct spa_meta_bitmap);
+	if (!spa_meta_bitmap_is_valid(bm) || bm->size.width == 0 || bm->size.height == 0)
+		return;
+	if (mc->id == c->cur_id && c->cur_shape_seq != 0)
+		return; /* same shape we already have */
+
+	const uint8_t* pix = SPA_PTROFF(bm, bm->offset, const uint8_t);
+	if (cursor_to_bgra(c, bm->format, (int)bm->size.width, (int)bm->size.height, bm->stride, pix) ==
+	    0)
+	{
+		c->cur_w = (int)bm->size.width;
+		c->cur_h = (int)bm->size.height;
+		c->cur_hx = mc->hotspot.x;
+		c->cur_hy = mc->hotspot.y;
+		c->cur_id = mc->id;
+		c->cur_shape_seq++;
+	}
+}
 
 /* Accumulate one (clamped, deduped) damage rect. Called under mu. */
 static void dmg_add(struct wayrdp_pw* c, int x, int y, int w, int h)
@@ -137,15 +224,22 @@ static void on_param_changed(void* data, uint32_t id, const struct spa_pod* para
 	 * unchanged frame then carries empty damage, which on_process skips — so a
 	 * static screen produces no work and no traffic. Best-effort: compositors that
 	 * don't supply it just deliver every frame (on_process handles both). */
-	uint8_t                metabuf[256];
+	uint8_t                metabuf[512];
 	struct spa_pod_builder pb = SPA_POD_BUILDER_INIT(metabuf, sizeof(metabuf));
-	const struct spa_pod*  meta = spa_pod_builder_add_object(
+	const struct spa_pod*  metas[2];
+	metas[0] = spa_pod_builder_add_object(
 	    &pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
 	    SPA_POD_Id(SPA_META_VideoDamage), SPA_PARAM_META_size,
 	    SPA_POD_CHOICE_RANGE_Int(sizeof(struct spa_meta_region) * 16,
 	                             sizeof(struct spa_meta_region) * 1,
 	                             sizeof(struct spa_meta_region) * 16));
-	pw_stream_update_params(c->stream, &meta, 1);
+	/* Cursor metadata: header + bitmap header + room for a large (HiDPI) cursor. */
+	metas[1] = spa_pod_builder_add_object(
+	    &pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
+	    SPA_POD_Id(SPA_META_Cursor), SPA_PARAM_META_size,
+	    SPA_POD_Int((int)(sizeof(struct spa_meta_cursor) + sizeof(struct spa_meta_bitmap) +
+	                      256 * 256 * 4)));
+	pw_stream_update_params(c->stream, metas, 2);
 
 	pw_thread_loop_signal(c->loop, false);
 }
@@ -167,6 +261,7 @@ static void on_process(void* data)
 	struct spa_meta* meta = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
 
 	pthread_mutex_lock(&c->mu);
+	cursor_update(c, buf); /* track the pointer even on otherwise-unchanged frames */
 	const int first = !c->have_frame;
 	int       damaged;
 	if (!meta)
@@ -436,6 +531,35 @@ void wayrdp_pw_request_full(struct wayrdp_pw* c)
 	pthread_mutex_unlock(&c->mu);
 }
 
+void wayrdp_pw_cursor(struct wayrdp_pw* c, wayrdp_cursor_state* out)
+{
+	pthread_mutex_lock(&c->mu);
+	out->present = c->cur_present;
+	out->x = c->cur_x;
+	out->y = c->cur_y;
+	out->hot_x = c->cur_hx;
+	out->hot_y = c->cur_hy;
+	out->width = c->cur_w;
+	out->height = c->cur_h;
+	out->pos_seq = c->cur_pos_seq;
+	out->shape_seq = c->cur_shape_seq;
+	pthread_mutex_unlock(&c->mu);
+}
+
+int wayrdp_pw_cursor_shape(struct wayrdp_pw* c, uint8_t* dst, int dst_cap)
+{
+	pthread_mutex_lock(&c->mu);
+	const int n = c->cur_w * c->cur_h * 4;
+	int       copied = 0;
+	if (c->cur_bgra && n > 0 && n <= dst_cap)
+	{
+		memcpy(dst, c->cur_bgra, (size_t)n);
+		copied = n;
+	}
+	pthread_mutex_unlock(&c->mu);
+	return copied;
+}
+
 int wayrdp_pw_damage(struct wayrdp_pw* c, wayrdp_rect* out, int max, int* full)
 {
 	/* Returns the damage rects for the most recent successful grab. Consumer-thread
@@ -463,6 +587,7 @@ void wayrdp_pw_close(struct wayrdp_pw* c)
 		pw_thread_loop_destroy(c->loop);
 	free(c->buf[0]);
 	free(c->buf[1]);
+	free(c->cur_bgra);
 	pthread_mutex_destroy(&c->mu);
 	free(c);
 }

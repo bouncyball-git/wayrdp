@@ -45,6 +45,10 @@ typedef struct
 	wayrdp_input*        input;        /* owned; uinput device (NULL if unavailable) */
 	BOOL                 authenticated; /* Logon succeeded → must release on teardown */
 	char                 owner_user[256];
+	/* Cursor forwarding: last position/shape seqs sent, to detect changes. */
+	uint64_t             cur_pos_seq;
+	uint64_t             cur_shape_seq;
+	BOOL                 cur_sent; /* at least one pointer update has been pushed */
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

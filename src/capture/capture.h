@@ -17,6 +17,19 @@ typedef struct
 	int log_w, log_h;        /* output's logical size */
 } wayrdp_capture_info;
 
+/* Cursor state from the compositor (SPA_META_Cursor), for forwarding as RDP pointer
+ * updates. pos_seq/shape_seq let the consumer detect a move / reshape without
+ * holding any lock — re-read when either changes. */
+typedef struct
+{
+	int      present;        /* a cursor has been reported at least once */
+	int      x, y;           /* position in captured pixels */
+	int      hot_x, hot_y;   /* hotspot within the shape */
+	int      width, height;  /* current shape dimensions */
+	uint64_t pos_seq;        /* bumps on every position change */
+	uint64_t shape_seq;      /* bumps on every shape (bitmap) change */
+} wayrdp_cursor_state;
+
 wayrdp_capture* wayrdp_capture_open(const char* restore_token_path);
 void            wayrdp_capture_info_get(wayrdp_capture* cap, wayrdp_capture_info* info);
 /* Returns 0 on a fresh frame, >0 for no-change, <0 on error. */
@@ -27,6 +40,11 @@ int  wayrdp_capture_damage(wayrdp_capture* cap, wayrdp_rect* out, int max, int* 
 /* Force the next grab to deliver a full-surface frame (e.g. a new client connecting
  * onto an idle screen), so the first paint isn't gated on compositor damage. */
 void wayrdp_capture_request_full(wayrdp_capture* cap);
+/* Snapshot the current cursor position/metadata (cheap; safe to call every poll). */
+void wayrdp_capture_cursor(wayrdp_capture* cap, wayrdp_cursor_state* out);
+/* Copy the current cursor shape as packed BGRA (top-down, width*height*4) into dst.
+ * Returns bytes written, or 0 if there's no shape or dst is too small. */
+int  wayrdp_capture_cursor_shape(wayrdp_capture* cap, uint8_t* dst, int dst_cap);
 void wayrdp_capture_close(wayrdp_capture* cap);
 
 #endif /* WAYRDP_CAPTURE_H */

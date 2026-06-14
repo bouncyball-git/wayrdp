@@ -22,7 +22,10 @@ wayrdp_capture* wayrdp_capture_open(const char* restore_token_path)
 		return NULL;
 
 	wayrdp_portal_stream st = { 0 };
-	c->portal = wayrdp_portal_open(restore_token_path, false, &st);
+	/* METADATA cursor mode: cursor stays out of the captured frame (no damage on
+	 * mouse move) and arrives as SPA_META_Cursor, which we forward as RDP pointer
+	 * updates so touch clients see it. Compositors lacking it fall back gracefully. */
+	c->portal = wayrdp_portal_open(restore_token_path, WAYRDP_CURSOR_METADATA, &st);
 	if (!c->portal)
 	{
 		free(c);
@@ -80,6 +83,16 @@ int wayrdp_capture_damage(wayrdp_capture* c, wayrdp_rect* out, int max, int* ful
 void wayrdp_capture_request_full(wayrdp_capture* c)
 {
 	wayrdp_pw_request_full(c->pw);
+}
+
+void wayrdp_capture_cursor(wayrdp_capture* c, wayrdp_cursor_state* out)
+{
+	wayrdp_pw_cursor(c->pw, out);
+}
+
+int wayrdp_capture_cursor_shape(wayrdp_capture* c, uint8_t* dst, int dst_cap)
+{
+	return wayrdp_pw_cursor_shape(c->pw, dst, dst_cap);
 }
 
 void wayrdp_capture_close(wayrdp_capture* c)

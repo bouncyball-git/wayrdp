@@ -14,8 +14,6 @@
 #define IFACE_REQ    "org.freedesktop.portal.Request"
 
 #define SOURCE_MONITOR  1u /* ScreenCast source type: monitor */
-#define CURSOR_HIDDEN   1u /* cursor not drawn into the frame */
-#define CURSOR_EMBEDDED 2u /* cursor embedded in the frame */
 #define PERSIST_PERMANENT 2u /* persist mode: persistent (restore token) */
 
 struct wayrdp_portal
@@ -348,7 +346,7 @@ static int do_create_session(struct wayrdp_portal* p)
 	return 0;
 }
 
-static int do_select_sources(struct wayrdp_portal* p, bool embed_cursor, const char* restore_tok)
+static int do_select_sources(struct wayrdp_portal* p, unsigned cursor_mode, const char* restore_tok)
 {
 	char token[32];
 	next_token(p, token, sizeof(token));
@@ -360,7 +358,7 @@ static int do_select_sources(struct wayrdp_portal* p, bool embed_cursor, const c
 	sd_bus_message_open_container(call, 'a', "{sv}");
 	append_u(call, "types", SOURCE_MONITOR);
 	append_b(call, "multiple", 0);
-	append_u(call, "cursor_mode", embed_cursor ? CURSOR_EMBEDDED : CURSOR_HIDDEN);
+	append_u(call, "cursor_mode", cursor_mode);
 	append_u(call, "persist_mode", PERSIST_PERMANENT);
 	if (restore_tok)
 		append_s(call, "restore_token", restore_tok);
@@ -476,7 +474,7 @@ static int do_open_pw_remote(struct wayrdp_portal* p, int* out_fd)
 	return 0;
 }
 
-wayrdp_portal* wayrdp_portal_open(const char* token_path, bool embed_cursor,
+wayrdp_portal* wayrdp_portal_open(const char* token_path, unsigned cursor_mode,
                                   wayrdp_portal_stream* out)
 {
 	struct wayrdp_portal* p = calloc(1, sizeof(*p));
@@ -510,7 +508,7 @@ wayrdp_portal* wayrdp_portal_open(const char* token_path, bool embed_cursor,
 
 	if (do_create_session(p) < 0)
 		goto fail_tok;
-	if (do_select_sources(p, embed_cursor, restore_tok) < 0)
+	if (do_select_sources(p, cursor_mode, restore_tok) < 0)
 		goto fail_tok;
 	if (do_start(p, token_path, out) < 0)
 		goto fail_tok;
