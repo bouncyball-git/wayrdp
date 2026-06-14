@@ -280,10 +280,11 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	/* Remember the capture size; the client desktop is resized to it on Activate
 	 * (DesktopResize), and the GFX surface is created at it — so surface == desktop
 	 * and the encoded frame matches the surface exactly (see PLAN.md §4). */
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
+	ctx->h264_encoder = params->h264_encoder;
 	if (params->capture)
 	{
-		wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
-		wayrdp_capture_info  info;
+		wayrdp_capture_info info;
 		wayrdp_capture_info_get(params->capture, &info);
 		ctx->cap_w = info.width;
 		ctx->cap_h = info.height;
@@ -388,7 +389,8 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		if (ctx->caps_ready && !ctx->session && params->capture)
 		{
 			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surface_id,
-			                                    ctx->codec, params->h264_bitrate_kbps);
+			                                    ctx->codec, params->h264_bitrate_kbps,
+			                                    ctx->h264_encoder);
 			wayrdp_capture_info    cinfo;
 			wayrdp_input_geometry  geom;
 			wayrdp_capture_info_get(params->capture, &cinfo);

@@ -1,8 +1,23 @@
 #include <stdlib.h>
+#include <string.h>
 
 #include "encoder.h"
 #include "h264.h"
 #include "progressive.h"
+
+wayrdp_h264_encoder wayrdp_h264_encoder_from_string(const char* s)
+{
+	if (s)
+	{
+		if (strcmp(s, "nvenc") == 0)
+			return WAYRDP_H264_NVENC;
+		if (strcmp(s, "vaapi") == 0)
+			return WAYRDP_H264_VAAPI;
+		if (strcmp(s, "x264") == 0)
+			return WAYRDP_H264_X264;
+	}
+	return WAYRDP_H264_AUTO;
+}
 
 /* Dispatches the public encoder interface to the per-codec implementations
  * (progressive.c / h264.c). */
@@ -17,7 +32,8 @@ struct wayrdp_encoder
 	RDPGFX_AVC420_BITMAP_STREAM avc420; /* filled per-frame for AVC420 */
 };
 
-wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps)
+wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps,
+                                    wayrdp_h264_encoder h264_enc)
 {
 	struct wayrdp_encoder* enc = calloc(1, sizeof(*enc));
 	if (!enc)
@@ -26,7 +42,7 @@ wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, i
 
 	if (codec == WAYRDP_CODEC_AVC420)
 	{
-		enc->u.h264 = wayrdp_h264_open(width, height, bitrate_kbps);
+		enc->u.h264 = wayrdp_h264_open(width, height, bitrate_kbps, h264_enc);
 		if (!enc->u.h264)
 		{
 			free(enc);

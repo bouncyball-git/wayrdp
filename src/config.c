@@ -59,6 +59,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->ntlm_sam = stash(s_ntlm, sizeof(s_ntlm), val);
 	else if (strcmp(key, "h264-bitrate") == 0)
 		cfg->h264_bitrate_kbps = (int)strtol(val, NULL, 10);
+	else if (strcmp(key, "h264-encoder") == 0)
+		cfg->h264_encoder = wayrdp_h264_encoder_from_string(val);
 	else if (strcmp(key, "allow-user") == 0)
 	{
 		if (*allow_n < allow_cap - 1 && s_allow_used < (int)(sizeof(s_allow) / sizeof(s_allow[0])))

@@ -30,7 +30,8 @@ static uint32_t now_ms(void)
 }
 
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps)
+                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps,
+                                     wayrdp_h264_encoder h264_enc)
 {
 	wayrdp_capture_info info;
 	wayrdp_capture_info_get(cap, &info);
@@ -39,7 +40,8 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	 * probed the encoder at this size first), so silently switching codecs would
 	 * make the client decode the wrong format. If the encoder fails now, fail the
 	 * session cleanly rather than diverge. */
-	wayrdp_encoder* enc = wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps);
+	wayrdp_encoder* enc =
+	    wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps, h264_enc);
 	if (!enc)
 	{
 		wlog_error("session: encoder open failed for the negotiated codec");

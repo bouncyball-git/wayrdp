@@ -110,6 +110,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.key_file = key;
 	g_params.ntlm_sam = cfg->ntlm_sam;
 	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
+	g_params.h264_encoder = cfg->h264_encoder;
 	g_params.stop = cfg->stop;
 
 	const wayrdp_auth_config auth_cfg = {
@@ -138,8 +139,9 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 		wayrdp_capture_info ci;
 		wayrdp_capture_info_get(g_params.capture, &ci);
 		wlog_info("encode: AVC420/H.264 %s at %dx%d; RemoteFX Progressive available",
-		          wayrdp_h264_available(ci.width, ci.height) ? "available"
-		                                                     : "unavailable (Progressive only)",
+		          wayrdp_h264_available(ci.width, ci.height, cfg->h264_encoder)
+		              ? "available"
+		              : "unavailable (Progressive only)",
 		          ci.width, ci.height);
 	}
 

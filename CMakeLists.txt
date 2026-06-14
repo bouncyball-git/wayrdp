@@ -62,9 +62,8 @@ pkg_check_modules(RDP REQUIRED IMPORTED_TARGET
 pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
 pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 
-# Not REQUIRED yet: wired in at their respective phases (encode).
-pkg_check_modules(AVCODEC libavcodec)
-pkg_check_modules(AVUTIL libavutil)
+# H.264/AVC420 encoder (NVENC/VAAPI/x264) via libavcodec directly.
+pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
 
 add_executable(wayrdp
 	src/main.c
@@ -88,7 +87,7 @@ find_library(PAM_LIBRARY pam REQUIRED)
 
 target_include_directories(wayrdp PRIVATE src)
 target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS
-	${PAM_LIBRARY})
+	PkgConfig::AVCODEC ${PAM_LIBRARY})
 # SPA's POD macros type-pun; PipeWire builds with this and so must we.
 target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
 

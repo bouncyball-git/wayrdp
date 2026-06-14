@@ -23,8 +23,9 @@ the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
 - **Live Wayland capture** — pure ScreenCast portal session (persistent restore
   token, consent once) + PipeWire, BGRx frames, zero-copy double-buffering.
 - **RDPGFX streaming** with per-client codec negotiation:
-  - **AVC420 / H.264** for desktop clients (hardware backend — VAAPI/NVENC/x264 —
-    selected by libfreerdp), tuned for sharp screen-content text.
+  - **AVC420 / H.264** for desktop clients, encoded via libavcodec with a
+    **NVENC → VAAPI → x264** auto-fallback (`--h264-encoder auto|nvenc|vaapi|x264`),
+    tuned for sharp screen-content text.
   - **RemoteFX Progressive** for clients that disable AVC (e.g. the MS mobile
     client), with the **v8.1 caps clamp** that avoids the `0xD06` abort.
 - **Input** via a `uinput` virtual keyboard + absolute pointer, with
@@ -66,11 +67,15 @@ harnesses; requires `CC=clang`).
 |------------------|--------------------------------------------------------|
 | RDP server stack | `freerdp3`, `freerdp-server3`, `winpr3`, `winpr-tools3` |
 | Wayland capture  | `libpipewire-0.3`, `libsystemd` (sd-bus portal client)  |
+| H.264 encoding   | `libavcodec`, `libavutil`, `libswscale`                 |
 | Auth             | `libpam`                                                |
 | Input            | `/dev/uinput` (udev rule grants the `input` group)      |
 
-H.264 encoding uses libfreerdp's built-in `h264_context` (which pulls in
-libavcodec / VAAPI internally) — no direct codec dependency on our side.
+NVENC needs the NVIDIA driver + `libnvidia-encode`; VAAPI needs a working
+VA-API driver on the render node; x264 (`libx264` via libavcodec) is the
+always-available software fallback. Note: NVENC can't initialise under
+AddressSanitizer, so `-DWAYRDP_SANITIZE=ON` dev builds fall back to x264 —
+release builds use NVENC.
 
 ## Install
 
@@ -95,6 +100,7 @@ to re-pick a monitor.
 ```bash
 wayrdp --port 3389                       # TLS-only + PAM, lock on disconnect
 wayrdp --allow-user alice --allow-user bob
+wayrdp --h264-encoder nvenc              # force NVENC (else auto: nvenc→vaapi→x264)
 wayrdp --h264-bitrate 8000               # cap AVC420 at 8 Mbps (0 = auto)
 ```
 

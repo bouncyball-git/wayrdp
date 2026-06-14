@@ -11,17 +11,19 @@
 
 #include <stdbool.h>
 
+#include "encoder.h" /* wayrdp_h264_encoder */
+
 typedef struct wayrdp_h264 wayrdp_h264;
 
-/* Whether an H.264 encoder backend can actually encode at width x height (probes
- * new + reset at that exact size — the part that fails if a backend can't handle
- * the resolution). Used to decide whether to negotiate AVC420, so the confirmed
- * codec never diverges from what the session can stream. */
-bool wayrdp_h264_available(int width, int height);
+/* Whether an H.264 encoder (the `enc` backend, AUTO = first that works) can be
+ * opened at width x height. Used to decide whether to negotiate AVC420, so the
+ * confirmed codec never diverges from what the session can stream. */
+bool wayrdp_h264_available(int width, int height, wayrdp_h264_encoder enc);
 
 /* Open an H.264 encoder. bitrate_kbps <= 0 selects an automatic, resolution-
- * scaled bitrate. Returns NULL if no H.264 backend is available. */
-wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps);
+ * scaled bitrate; `enc` selects the backend (AUTO tries NVENC → VAAPI → x264).
+ * Returns NULL if no backend could be opened. */
+wayrdp_h264* wayrdp_h264_open(int width, int height, int bitrate_kbps, wayrdp_h264_encoder enc);
 
 /* Encode one full-frame BGRx buffer into an AVC420 bitmap stream (H.264 data +
  * region metablock). *out is valid until the next frame/close. Returns 0 on a

@@ -17,6 +17,18 @@ typedef enum
 	WAYRDP_CODEC_AVC420,
 } wayrdp_codec;
 
+/* H.264 backend preference (AVC420 only). AUTO tries NVENC → VAAPI → x264. */
+typedef enum
+{
+	WAYRDP_H264_AUTO,
+	WAYRDP_H264_NVENC,
+	WAYRDP_H264_VAAPI,
+	WAYRDP_H264_X264,
+} wayrdp_h264_encoder;
+
+/* Parse "auto"/"nvenc"/"vaapi"/"x264" (defaults to AUTO on anything else). */
+wayrdp_h264_encoder wayrdp_h264_encoder_from_string(const char* s);
+
 /* One encoded frame, ready to drop into an RDPGFX_SURFACE_COMMAND. */
 typedef struct
 {
@@ -29,8 +41,10 @@ typedef struct
 typedef struct wayrdp_encoder wayrdp_encoder;
 
 /* Open an encoder for `codec` at the given surface size. bitrate_kbps <= 0 means
- * automatic (AVC420 only; ignored by Progressive). Returns NULL on failure. */
-wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps);
+ * automatic; `h264_enc` selects the AVC420 backend (ignored by Progressive).
+ * Returns NULL on failure. */
+wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps,
+                                    wayrdp_h264_encoder h264_enc);
 
 /* Encode one full-frame BGRx buffer. Returns 0 with *out filled on success, >0
  * if there was no new data, <0 on error. */

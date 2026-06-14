@@ -3,6 +3,8 @@
 
 #include <signal.h>
 
+#include "encode/encoder.h"
+
 typedef struct
 {
 	const char* bind;       /* listen address, NULL = all interfaces */
@@ -16,7 +18,8 @@ typedef struct
 	int                lock_on_release;   /* loginctl lock-session on release (default 1) */
 	int                logout_on_release; /* loginctl terminate-user on release */
 	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */
-	int                h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
+	int                 h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
+	wayrdp_h264_encoder h264_encoder;      /* AVC420 backend (auto/nvenc/vaapi/x264) */
 
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;

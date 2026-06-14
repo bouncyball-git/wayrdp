@@ -52,6 +52,7 @@ static void usage(const char* argv0)
 	       "  --reset-consent    Forget the saved portal consent and re-prompt (to pick a "
 	       "monitor)\n"
 	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
+	       "  --h264-encoder ENC   AVC420 backend: auto|nvenc|vaapi|x264 (default: auto)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
@@ -261,6 +262,7 @@ int main(int argc, char** argv)
 		OPT_NTLM_SAM,
 		OPT_RESET_CONSENT,
 		OPT_H264_BITRATE,
+		OPT_H264_ENCODER,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -275,6 +277,7 @@ int main(int argc, char** argv)
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
 		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
 		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
+		{ "h264-encoder", required_argument, NULL, OPT_H264_ENCODER },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
@@ -360,6 +363,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_H264_BITRATE:
 				cfg.h264_bitrate_kbps = (int)strtol(optarg, NULL, 10);
+				break;
+			case OPT_H264_ENCODER:
+				cfg.h264_encoder = wayrdp_h264_encoder_from_string(optarg);
 				break;
 #ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:
