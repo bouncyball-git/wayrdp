@@ -6,6 +6,9 @@
 #include <unistd.h>
 
 #include <pipewire/pipewire.h>
+#include <spa/buffer/buffer.h>
+#include <spa/buffer/meta.h>
+#include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 
 #include "../log.h"
@@ -78,6 +81,21 @@ static void on_param_changed(void* data, uint32_t id, const struct spa_pod* para
 	c->height = info.size.height;
 	c->have_format = 1;
 	pthread_mutex_unlock(&c->mu);
+
+	/* Ask the compositor to tag each buffer with damage regions. A re-sent but
+	 * unchanged frame then carries empty damage, which on_process skips — so a
+	 * static screen produces no work and no traffic. Best-effort: compositors that
+	 * don't supply it just deliver every frame (on_process handles both). */
+	uint8_t                metabuf[256];
+	struct spa_pod_builder pb = SPA_POD_BUILDER_INIT(metabuf, sizeof(metabuf));
+	const struct spa_pod*  meta = spa_pod_builder_add_object(
+	    &pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
+	    SPA_POD_Id(SPA_META_VideoDamage), SPA_PARAM_META_size,
+	    SPA_POD_CHOICE_RANGE_Int(sizeof(struct spa_meta_region) * 16,
+	                             sizeof(struct spa_meta_region) * 1,
+	                             sizeof(struct spa_meta_region) * 16));
+	pw_stream_update_params(c->stream, &meta, 1);
+
 	pw_thread_loop_signal(c->loop, false);
 }
 
@@ -88,7 +106,31 @@ static void on_process(void* data)
 	if (b == NULL)
 		return;
 	struct spa_buffer* buf = b->buffer;
-	struct spa_data*   d = &buf->datas[0];
+
+	/* Skip frames the compositor re-sent unchanged (empty VideoDamage), so a static
+	 * screen does no encode and no send. The first frame is always taken (full
+	 * paint); buffers without the meta fall through and are processed normally. */
+	struct spa_meta* dmg = spa_buffer_find_meta(buf, SPA_META_VideoDamage);
+	if (dmg)
+	{
+		int                     damaged = 0;
+		struct spa_meta_region* r;
+		spa_meta_for_each(r, dmg)
+		{
+			damaged = spa_meta_region_is_valid(r); /* first entry: valid => damage */
+			break;
+		}
+		pthread_mutex_lock(&c->mu);
+		const int first = !c->have_frame;
+		pthread_mutex_unlock(&c->mu);
+		if (!damaged && !first)
+		{
+			pw_stream_queue_buffer(c->stream, b);
+			return;
+		}
+	}
+
+	struct spa_data* d = &buf->datas[0];
 	if (d->data != NULL && d->chunk != NULL && d->chunk->size > 0)
 	{
 		uint32_t stride = d->chunk->stride;
