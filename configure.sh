@@ -1,0 +1,57 @@
+#!/bin/sh
+# Configure wayrdp build(s) WITHOUT building. Each mode gets its own build/<mode>/.
+# build.sh calls this for the configure step, so the CMake flags live here only.
+set -eu
+
+usage() {
+	cat <<'EOF'
+Configure wayrdp build(s) without building.
+
+  ./configure.sh [debug] [release] [asan] [lsan] [fuzz] [--clean]
+
+  debug    (default) -O0 -g, diagnostics on     -> build/debug/
+  release  optimized, no diagnostic test modes  -> build/release/
+  asan     AddressSanitizer + UBSan             -> build/asan/
+  lsan     LeakSanitizer                         -> build/lsan/
+  fuzz     libFuzzer parser harnesses (clang)    -> build/fuzz/
+
+Several modes configure in sequence: e.g. ./configure.sh debug asan
+EOF
+}
+
+MODES=""
+CLEAN=0
+for a in "$@"; do
+	case "$a" in
+		debug | release | asan | lsan | fuzz)
+			case " $MODES " in *" $a "*) ;; *) MODES="$MODES $a" ;; esac ;;
+		--clean) CLEAN=1 ;;
+		-h | --help) usage; exit 0 ;;
+		*) echo "configure.sh: unknown arg '$a' (try --help)" >&2; exit 1 ;;
+	esac
+done
+[ -n "$MODES" ] || MODES=debug
+
+cd "$(dirname "$0")"
+
+configure_one() {
+	mode=$1
+	dir="build/$mode"
+	[ "$CLEAN" = 1 ] && rm -rf "$dir"
+	case "$mode" in
+		debug)   cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=ON ;;
+		release) cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=OFF ;;
+		asan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=address -DWAYRDP_DIAGNOSTICS=ON ;;
+		lsan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=leak    -DWAYRDP_DIAGNOSTICS=ON ;;
+		fuzz)    CC="${CC:-clang}" cmake -S . -B "$dir" -DWAYRDP_FUZZ=ON ;;
+	esac
+}
+
+for m in $MODES; do
+	configure_one "$m"
+done
+
+echo
+for m in $MODES; do
+	echo "Configured build/$m/  (build with: cmake --build build/$m -j)"
+done

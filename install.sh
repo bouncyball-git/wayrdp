@@ -12,12 +12,11 @@ SUDO="${SUDO:-sudo}"
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 cd "$SRC_DIR"
 
-echo ">> Building wayrdp (release: WAYRDP_DIAGNOSTICS=OFF)..."
-cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DWAYRDP_DIAGNOSTICS=OFF >/dev/null
-cmake --build build-release
+echo ">> Building wayrdp (release: NVENC, no diagnostic modes)..."
+./build.sh release
 
 echo ">> Installing binary to $PREFIX/bin (sudo)..."
-$SUDO install -Dm755 build-release/wayrdp "$PREFIX/bin/wayrdp"
+$SUDO install -Dm755 build/release/wayrdp "$PREFIX/bin/wayrdp"
 
 echo ">> Installing PAM service /etc/pam.d/wayrdp (sudo)..."
 $SUDO install -Dm644 packaging/pam.d/wayrdp /etc/pam.d/wayrdp
