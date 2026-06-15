@@ -90,6 +90,20 @@ static char* identity_field(const SEC_WINNT_AUTH_IDENTITY* id, const void* field
 	return _strdup((const char*)field);
 }
 
+/* Reduce an RDP username to the bare account: clients send `DOMAIN\user` (Windows
+ * often prefixes the computer name even for a local account) or the UPN
+ * `user@domain`. The allowlist holds bare names and PAM needs the bare system user,
+ * so we always compare/authenticate on just the account. Writes the bare name to out. */
+static void account_name(const char* user, char* out, size_t cap)
+{
+	const char* slash = user ? strrchr(user, '\\') : NULL;
+	const char* base = slash ? slash + 1 : (user ? user : "");
+	snprintf(out, cap, "%s", base);
+	char* at = strchr(out, '@'); /* strip a UPN domain suffix */
+	if (at)
+		*at = '\0';
+}
+
 /* Logon callback: fires right after protocol negotiation. With NLA (automatic=
  * TRUE) the identity is already verified by the library, so authorize + claim
  * here. On the TLS path (automatic=FALSE) the identity is still empty — the
@@ -103,11 +117,13 @@ static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* iden
 		return TRUE; /* TLS: authenticate in PostConnect from settings */
 
 	char* user = identity_field(identity, identity->User, identity->UserLength);
-	BOOL  ok = user && wayrdp_auth_authorize(user);
+	char  acct[256];
+	account_name(user, acct, sizeof(acct));
+	BOOL ok = *acct && wayrdp_auth_authorize(acct);
 	if (ok)
 	{
 		ctx->authenticated = TRUE;
-		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", user);
+		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", acct);
 	}
 	free(user);
 	return ok;
@@ -224,13 +240,15 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	{
 		const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
 		const char* pass = freerdp_settings_get_string(settings, FreeRDP_Password);
-		if (!user || !wayrdp_auth_login(user, pass))
+		char        acct[256];
+		account_name(user, acct, sizeof(acct));
+		if (!user || !*acct || !wayrdp_auth_login(acct, pass))
 		{
 			wlog_warn("peer: authentication failed for '%s' — rejecting", user ? user : "(none)");
 			return FALSE;
 		}
 		ctx->authenticated = TRUE;
-		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", user);
+		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", acct);
 	}
 
 	wlog_info("peer: %s connected, desktop %" PRIu32 "x%" PRIu32 "x%" PRIu32, client->hostname,
@@ -311,10 +329,17 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	 * give — provision it with `wayrdp --set-nla-password`); otherwise TLS-only with
 	 * PAM auth in the Logon callback. */
 	const BOOL nla = params->ntlm_sam != NULL && access(params->ntlm_sam, R_OK) == 0;
-	if (nla && !freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, params->ntlm_sam))
+	if (nla)
 	{
-		wlog_error("peer: failed to set NTLM SAM file");
-		return FALSE;
+		/* Restrict CredSSP's Negotiate to NTLM only — we authenticate against a local
+		 * SAM, not a domain, so we must not advertise/attempt Kerberos (no KDC; clients
+		 * that try it stall, and the SPNEGO/Kerberos detour breaks the SAM NLA path). */
+		if (!freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, params->ntlm_sam) ||
+		    !freerdp_settings_set_string(settings, FreeRDP_AuthenticationPackageList, "NTLM"))
+		{
+			wlog_error("peer: failed to set NTLM SAM file / package list");
+			return FALSE;
+		}
 	}
 	if (!freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE) ||

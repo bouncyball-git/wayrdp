@@ -68,6 +68,23 @@ if [ ! -f "$HOME/.config/wayrdp/wayrdp.conf" ]; then
 	cp packaging/wayrdp.conf.example "$HOME/.config/wayrdp/wayrdp.conf"
 fi
 
+# Offer to set the NLA password now (writes the SAM file → enables Network Level
+# Authentication; the default config has the 'ntlm-sam' key on). Without it, auth
+# is TLS + PAM. Interactive only; --set-nla-password prompts for the password.
+if [ -t 0 ]; then
+	printf ">> Set an NLA password now (enables Network Level Authentication)? [y/N] "
+	read -r reply || reply=n
+	case "$reply" in
+	[Yy]*)
+		"$PREFIX/bin/wayrdp" --set-nla-password ||
+			echo "   (set it later with: wayrdp --set-nla-password)"
+		;;
+	*)
+		echo "   skipped — auth stays TLS + PAM; set later with: wayrdp --set-nla-password"
+		;;
+	esac
+fi
+
 # Offer to enable + start the service. Only prompt on an interactive terminal;
 # a piped/non-interactive run leaves it disabled (the safe default).
 SERVICE_NOTE="Not enabled — enable later with: systemctl --user enable --now wayrdp"

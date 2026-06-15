@@ -3,6 +3,7 @@
 # normal user (NOT with sudo). It:
 #   - adds you to the 'input' group (so wayrdp can open /dev/uinput),
 #   - installs a default ~/.config/wayrdp/wayrdp.conf (if absent),
+#   - optionally sets an NLA password (enables Network Level Authentication),
 #   - optionally enables + starts the per-user systemd service.
 # The package's post_install already installed the udev rule + module autoload
 # and ensured the 'input' group exists, so this only covers the per-user bits.
@@ -35,7 +36,22 @@ else
 	echo ">> Installed default config to ~/.config/wayrdp/wayrdp.conf"
 fi
 
-# 3. Offer to enable + start the user service (only when interactive).
+# 3. Offer to set the NLA password (writes the SAM file → enables NLA; the default
+#    config has the 'ntlm-sam' key on). Without it, auth is TLS + PAM.
+if [ -t 0 ]; then
+	printf ">> Set an NLA password now (enables Network Level Authentication)? [y/N] "
+	read -r reply || reply=n
+	case "$reply" in
+	[Yy]*)
+		wayrdp --set-nla-password || echo "   (set it later with: wayrdp --set-nla-password)"
+		;;
+	*)
+		echo "   skipped — auth stays TLS + PAM; set later with: wayrdp --set-nla-password"
+		;;
+	esac
+fi
+
+# 4. Offer to enable + start the user service (only when interactive).
 systemctl --user daemon-reload 2>/dev/null || true
 if [ -t 0 ]; then
 	printf ">> Enable wayrdp to start on login, and start it now? [y/N] "

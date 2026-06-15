@@ -39,12 +39,17 @@ codec = auto
 # no-avc = true
 
 # --- Security ---
-# NLA (Network Level Authentication). The 'ntlm-sam' key is the master switch:
-#   set (the default below): use NLA when the SAM file exists, else fall back to
-#                            TLS + PAM.
-#   commented out:           never use NLA, even if a SAM file is present.
-# Set the NLA password with `wayrdp --set-nla-password` (writes the NT hash here).
-# NLA's secret is SEPARATE from your system login password (NTLM can't use PAM).
+# Default auth is TLS + PAM (connect with your system username + password).
+#
+# NLA (Network Level Authentication) authenticates before the desktop is exposed
+# and is what Windows mstsc/Android clients expect. The 'ntlm-sam' key below is
+# its master switch:
+#   - uncommented: use NLA when the SAM file exists, else fall back to TLS + PAM;
+#   - commented:   never use NLA, even if the SAM file is present.
+# NLA uses NTLM against a local SAM file (Kerberos is never advertised — there is
+# no domain/KDC). Its password is SEPARATE from your system login (NTLM can't use
+# PAM); provision it with `wayrdp --set-nla-password`, which writes the NT hash to
+# the SAM file below. Connect with your username and that NLA password.
 ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---

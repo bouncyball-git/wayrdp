@@ -124,6 +124,9 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	};
 	wayrdp_auth_init(&auth_cfg);
 	const bool nla = cfg->ntlm_sam && access(cfg->ntlm_sam, R_OK) == 0;
+	if (cfg->ntlm_sam)
+		wlog_info("auth: NLA SAM '%s' — %s", cfg->ntlm_sam,
+		          nla ? "found, NLA enabled" : "NOT found/readable, falling back to TLS+PAM");
 	wlog_info("auth: PAM service '%s', %s, reconnect window %ds, on-release: %s",
 	          cfg->pam_service ? cfg->pam_service : "wayrdp",
 	          nla ? "NLA (NTLM SAM) + TLS" : "TLS-only + PAM", cfg->reconnect_window_s,
