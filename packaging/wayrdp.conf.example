@@ -22,17 +22,21 @@ reconnect-window = 30
 # logout-on-release = true  # terminate the session instead (multi-user/kiosk only)
 
 # --- Encoding (AVC420 / H.264 for desktop clients) ---
-# Backend: auto | nvenc | vaapi | x264.  auto = NVENC -> VAAPI -> x264.
-# (NVENC needs a non-sanitizer build; ASan dev builds fall back to x264.)
+# Backend: auto | nvenc | vaapi | x264.  auto = first that initializes
+# (tries NVENC, then VAAPI, then x264).
 h264-encoder = auto
 # Bitrate in kbps, 0 = auto (scaled to the resolution, ~16.6 Mbps at 1440p).
 h264-bitrate = 0
-# Codec selection: auto | clear.
-#   auto  = full-frame AVC420/H.264 on AVC-capable clients (fast + smooth, the
-#           recommended default); RemoteFX Progressive on mobile clients.
-#   clear = force lossless ClearCodec, damage-tracked (pixel-perfect text, but
-#           EXPERIMENTAL and much heavier on photographic/video content).
+# Codec selection: auto | clear | no-avc.
+#   auto   = full-frame AVC420/H.264 on AVC-capable clients (fast + smooth, the
+#            recommended default); RemoteFX Progressive on mobile clients.
+#   clear  = force lossless ClearCodec, damage-tracked (pixel-perfect text, but
+#            EXPERIMENTAL and much heavier on photographic/video content).
+#   no-avc = never use AVC/H.264; force RemoteFX Progressive for every client
+#            (e.g. no GPU encoder, or to avoid H.264 entirely).
 codec = auto
+# Shorthand for codec=no-avc:
+# no-avc = true
 
 # --- Security ---
 # Enable NLA by pointing at an NTLM SAM file (otherwise TLS-only + PAM).

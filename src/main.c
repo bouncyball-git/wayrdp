@@ -76,8 +76,10 @@ static void usage(const char* argv0)
 	       "monitor)\n"
 	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
 	       "  --h264-encoder ENC   AVC420 backend: auto|nvenc|vaapi|x264 (default: auto)\n"
-	       "  --codec CODEC        auto|clear (default auto = full-frame AVC420/H.264, fast+\n"
-	       "                       smooth; clear = lossless ClearCodec [EXPERIMENTAL])\n"
+	       "  --codec CODEC        auto|clear|no-avc (default auto = full-frame AVC420/H.264,\n"
+	       "                       fast+smooth; clear = lossless ClearCodec [EXPERIMENTAL];\n"
+	       "                       no-avc = never H.264, force RemoteFX Progressive)\n"
+	       "  --no-avc           Shorthand for --codec no-avc (exclude AVC/H.264)\n"
 #ifdef WAYRDP_DIAGNOSTICS
 	       "  --capture-test     Open the Wayland capture, grab frames, write a PPM, exit\n"
 	       "  --input-test       Inject a test cursor + keyboard sequence via uinput, exit\n"
@@ -443,6 +445,7 @@ int main(int argc, char** argv)
 		OPT_H264_BITRATE,
 		OPT_H264_ENCODER,
 		OPT_CODEC,
+		OPT_NO_AVC,
 		OPT_LOG,
 	};
 	static const struct option opts[] = {
@@ -460,6 +463,7 @@ int main(int argc, char** argv)
 		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
 		{ "h264-encoder", required_argument, NULL, OPT_H264_ENCODER },
 		{ "codec", required_argument, NULL, OPT_CODEC },
+		{ "no-avc", no_argument, NULL, OPT_NO_AVC },
 		{ "log", required_argument, NULL, OPT_LOG },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
@@ -553,6 +557,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_CODEC:
 				cfg.codec_pref = wayrdp_codec_pref_from_string(optarg);
+				break;
+			case OPT_NO_AVC:
+				cfg.codec_pref = WAYRDP_CODEC_PREF_NO_AVC;
 				break;
 			case OPT_LOG:
 				cfg.log_path = optarg;

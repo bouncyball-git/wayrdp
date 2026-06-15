@@ -25,6 +25,9 @@ wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s)
 	if (s && (strcmp(s, "clear") == 0 || strcmp(s, "clearcodec") == 0 ||
 	          strcmp(s, "lossless") == 0))
 		return WAYRDP_CODEC_PREF_CLEAR;
+	if (s && (strcmp(s, "no-avc") == 0 || strcmp(s, "noavc") == 0 ||
+	          strcmp(s, "progressive") == 0))
+		return WAYRDP_CODEC_PREF_NO_AVC;
 	return WAYRDP_CODEC_PREF_AUTO; /* incl. "auto" and "avc": full-frame AVC420 */
 }
 

@@ -64,6 +64,11 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->h264_encoder = wayrdp_h264_encoder_from_string(val);
 	else if (strcmp(key, "codec") == 0)
 		cfg->codec_pref = wayrdp_codec_pref_from_string(val);
+	else if (strcmp(key, "no-avc") == 0)
+	{
+		if (parse_bool(val))
+			cfg->codec_pref = WAYRDP_CODEC_PREF_NO_AVC;
+	}
 	else if (strcmp(key, "log") == 0)
 		cfg->log_path = stash(s_log, sizeof(s_log), val);
 	else if (strcmp(key, "allow-user") == 0)

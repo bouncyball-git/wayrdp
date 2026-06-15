@@ -40,11 +40,12 @@ wayrdp_h264_encoder wayrdp_h264_encoder_from_string(const char* s);
  * fallback). CLEAR = force lossless ClearCodec for pixel-perfect text. */
 typedef enum
 {
-	WAYRDP_CODEC_PREF_AUTO,  /* full-frame AVC420 when available, else Progressive */
-	WAYRDP_CODEC_PREF_CLEAR, /* force lossless ClearCodec (damage-tracked) */
+	WAYRDP_CODEC_PREF_AUTO,   /* full-frame AVC420 when available, else Progressive */
+	WAYRDP_CODEC_PREF_CLEAR,  /* force lossless ClearCodec (damage-tracked) */
+	WAYRDP_CODEC_PREF_NO_AVC, /* never AVC/H.264 — force RemoteFX Progressive */
 } wayrdp_codec_pref;
 
-/* Parse "auto"/"clear" (anything else, incl. "avc", → AUTO). */
+/* Parse "auto"/"clear"/"no-avc" (anything else, incl. "avc", → AUTO). */
 wayrdp_codec_pref wayrdp_codec_pref_from_string(const char* s);
 
 /* One encoded frame, ready to drop into an RDPGFX_SURFACE_COMMAND. */

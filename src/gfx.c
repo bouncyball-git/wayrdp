@@ -152,6 +152,12 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 	if (ctx->codec_pref == WAYRDP_CODEC_PREF_CLEAR)
 		return gfx_confirm_v8(context, ctx, adv, WAYRDP_CODEC_CLEARCODEC);
 
+	/* Operator excluded AVC/H.264 — use the best non-AVC codec (RemoteFX Progressive)
+	 * for every client, even AVC-capable ones. Same v8.x-clamped path the AUTO
+	 * heuristic falls back to for mobile clients. */
+	if (ctx->codec_pref == WAYRDP_CODEC_PREF_NO_AVC)
+		return gfx_confirm_v8(context, ctx, adv, WAYRDP_CODEC_PROGRESSIVE);
+
 	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC.
 	 * Probe the encoder at the real surface size so a confirmed AVC420 cap is
 	 * always one the session can actually stream (no codec divergence). */

@@ -141,6 +141,9 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 		wayrdp_capture_info_get(g_params.capture, &ci);
 		if (cfg->codec_pref == WAYRDP_CODEC_PREF_CLEAR)
 			wlog_info("encode: ClearCodec (lossless) forced at %dx%d", ci.width, ci.height);
+		else if (cfg->codec_pref == WAYRDP_CODEC_PREF_NO_AVC)
+			wlog_info("encode: RemoteFX Progressive forced (AVC/H.264 excluded) at %dx%d", ci.width,
+			          ci.height);
 		else
 		{
 			bool avc = wayrdp_h264_available(ci.width, ci.height, cfg->h264_encoder);

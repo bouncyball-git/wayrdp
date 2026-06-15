@@ -119,6 +119,7 @@ wayrdp --allow-user alice --allow-user bob
 wayrdp --h264-encoder nvenc              # force NVENC (else auto: nvenc→vaapi→x264)
 wayrdp --h264-bitrate 8000               # cap AVC420 at 8 Mbps (0 = auto)
 wayrdp --codec clear                     # force lossless ClearCodec (experimental)
+wayrdp --no-avc                          # never H.264; force RemoteFX Progressive
 ```
 
 Connect from any RDP client, e.g.:
