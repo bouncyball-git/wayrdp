@@ -186,7 +186,12 @@ static UINT gfx_frame_acknowledge(RdpgfxServerContext*                context,
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
 	if (ctx->session)
-		wayrdp_session_ack(ctx->session, ack->frameId);
+	{
+		if (ack->queueDepth == SUSPEND_FRAME_ACKNOWLEDGEMENT)
+			wayrdp_session_suspend_acks(ctx->session);
+		else
+			wayrdp_session_ack(ctx->session, ack->frameId);
+	}
 	return CHANNEL_RC_OK;
 }
 

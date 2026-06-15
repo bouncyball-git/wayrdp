@@ -63,13 +63,13 @@ struct wayrdp_pw
 	 * the latest position and the converted BGRA shape; the consumer (peer) forwards
 	 * them as RDP pointer updates. cur_pos_seq bumps on move, cur_shape_seq on reshape
 	 * so the peer can detect each without holding the lock while it sends. */
-	int      cur_present;   /* a cursor has been seen at least once */
-	int      cur_x, cur_y;  /* position in capture pixels */
-	int      cur_hx, cur_hy;/* hotspot within the shape */
-	int      cur_w, cur_h;  /* shape dimensions */
-	uint32_t cur_id;        /* spa cursor id of the current shape */
-	uint64_t cur_pos_seq;   /* bumps whenever position changes */
-	uint64_t cur_shape_seq; /* bumps whenever the shape bitmap changes */
+	int      cur_present;    /* a cursor has been seen at least once */
+	int      cur_x, cur_y;   /* position in capture pixels */
+	int      cur_hx, cur_hy; /* hotspot within the shape */
+	int      cur_w, cur_h;   /* shape dimensions */
+	uint64_t cur_shape_hash; /* hash of the current shape bitmap (change detection) */
+	uint64_t cur_pos_seq;    /* bumps whenever position changes */
+	uint64_t cur_shape_seq;  /* bumps whenever the shape bitmap changes */
 	uint8_t* cur_bgra;      /* current shape, BGRA top-down, cur_w*cur_h*4 */
 	size_t   cur_bgra_cap;
 
@@ -132,18 +132,31 @@ static void cursor_update(struct wayrdp_pw* c, struct spa_buffer* buf)
 	struct spa_meta_bitmap* bm = SPA_PTROFF(mc, mc->bitmap_offset, struct spa_meta_bitmap);
 	if (!spa_meta_bitmap_is_valid(bm) || bm->size.width == 0 || bm->size.height == 0)
 		return;
-	if (mc->id == c->cur_id && c->cur_shape_seq != 0)
-		return; /* same shape we already have */
 
+	/* Detect a real shape change by hashing the bitmap (+ dims). We must NOT gate on
+	 * the spa cursor `id` — kwin keeps it constant and signals a new shape only via the
+	 * bitmap, so an id check would freeze the cursor on the first shape ever seen. The
+	 * hash also dedups a chatty compositor that re-attaches the same bitmap each frame. */
+	const int      bw = (int)bm->size.width, bh = (int)bm->size.height;
 	const uint8_t* pix = SPA_PTROFF(bm, bm->offset, const uint8_t);
-	if (cursor_to_bgra(c, bm->format, (int)bm->size.width, (int)bm->size.height, bm->stride, pix) ==
-	    0)
+	uint64_t       hash = 1469598103934665603ULL; /* FNV-1a */
+	hash = (hash ^ (uint64_t)((bw << 16) ^ bh)) * 1099511628211ULL;
+	for (int y = 0; y < bh; y++)
 	{
-		c->cur_w = (int)bm->size.width;
-		c->cur_h = (int)bm->size.height;
+		const uint8_t* row = pix + (size_t)y * bm->stride;
+		for (int i = 0; i < bw * 4; i++)
+			hash = (hash ^ row[i]) * 1099511628211ULL;
+	}
+	if (hash == c->cur_shape_hash && c->cur_shape_seq != 0)
+		return; /* identical shape we already have */
+
+	if (cursor_to_bgra(c, bm->format, bw, bh, bm->stride, pix) == 0)
+	{
+		c->cur_w = bw;
+		c->cur_h = bh;
 		c->cur_hx = mc->hotspot.x;
 		c->cur_hy = mc->hotspot.y;
-		c->cur_id = mc->id;
+		c->cur_shape_hash = hash;
 		c->cur_shape_seq++;
 	}
 }

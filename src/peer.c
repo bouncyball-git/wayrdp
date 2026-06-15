@@ -1,3 +1,5 @@
+#include <stdlib.h>
+
 #include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/crypto/certificate.h>
@@ -312,9 +314,24 @@ static BOOL peer_send_pointer_shape(freerdp_peer* client, const wayrdp_cursor_st
 {
 	rdpContext* context = client->context;
 	const int   w = cs->width, h = cs->height;
-	const BOOL  large = (w > 96 || h > 96);
-	if (large && !freerdp_settings_get_uint32(context->settings, FreeRDP_LargePointerFlag))
-		return FALSE; /* oversized cursor, client can't take it — keep the old shape */
+
+	/* Pick the smallest pointer PDU the client will accept. The New/Color pointer is
+	 * capped at 32x32 — or 96x96 only if the client advertised LARGE_POINTER_FLAG_96x96
+	 * (MS-RDPBCGR 2.2.9.1.1.4.4 / CVE-2014-0250). Bigger cursors (HiDPI) need the Large
+	 * pointer update (<=384), which requires LARGE_POINTER_FLAG_384x384. Sending one that
+	 * exceeds the client's limit makes it reject the fast-path PDU and drop the whole
+	 * session — so if it fits neither, skip it and keep the previous shape. */
+	const UINT32 lpflags = freerdp_settings_get_uint32(context->settings, FreeRDP_LargePointerFlag);
+	const int    new_max = (lpflags & LARGE_POINTER_FLAG_96x96) ? 96 : 32;
+	const BOOL   fits_new = (w <= new_max && h <= new_max);
+	const BOOL   can_large = (lpflags & LARGE_POINTER_FLAG_384x384) && w <= 384 && h <= 384;
+	if (!fits_new && !can_large)
+	{
+		wlog_warn("peer: cursor %dx%d exceeds client pointer limits (flags 0x%x) — not sent", w, h,
+		          lpflags);
+		return FALSE;
+	}
+	const BOOL large = !fits_new; /* use Large only when the New/Color pointer won't fit */
 
 	const int    xorStride = w * 4;                    /* 32bpp */
 	const size_t xorLen = (size_t)xorStride * h;
@@ -368,9 +385,12 @@ static BOOL peer_send_pointer_shape(freerdp_peer* client, const wayrdp_cursor_st
 	return ok;
 }
 
-/* Forward the compositor's cursor (shape on change, position on move) as RDP pointer
- * updates, so touch clients with no local cursor still see one. No-op when the
- * compositor supplies no cursor metadata (cur_present stays 0). */
+/* Forward the compositor's cursor SHAPE (on change) as an RDP pointer update, so
+ * touch clients with no local cursor still see the right image. We deliberately do
+ * NOT forward pointer POSITION: per RDP norms the client tracks the pointer from its
+ * own input, and echoing our (lossily-scaled) captured position back fights the
+ * client's local cursor and makes it drift. No-op when the compositor supplies no
+ * cursor metadata (cur_present stays 0). */
 static void peer_push_cursor(freerdp_peer* client, wayrdp_peer_context* ctx, wayrdp_capture* cap)
 {
 	wayrdp_cursor_state cs;
@@ -378,29 +398,21 @@ static void peer_push_cursor(freerdp_peer* client, wayrdp_peer_context* ctx, way
 	if (!cs.present)
 		return;
 
-	if (!ctx->cur_sent || cs.shape_seq != ctx->cur_shape_seq)
+	if (cs.shape_seq == ctx->cur_shape_seq)
+		return; /* shape unchanged since last send */
+
+	if (cs.width > 0 && cs.height > 0 && cs.width <= WAYRDP_CURSOR_MAX &&
+	    cs.height <= WAYRDP_CURSOR_MAX)
 	{
-		if (cs.width > 0 && cs.height > 0 && cs.width <= WAYRDP_CURSOR_MAX &&
-		    cs.height <= WAYRDP_CURSOR_MAX)
+		uint8_t* bgra = malloc((size_t)cs.width * cs.height * 4);
+		if (bgra)
 		{
-			uint8_t* bgra = malloc((size_t)cs.width * cs.height * 4);
-			if (bgra)
-			{
-				int n = wayrdp_capture_cursor_shape(cap, bgra, cs.width * cs.height * 4);
-				if (n == cs.width * cs.height * 4 && peer_send_pointer_shape(client, &cs, bgra))
-					ctx->cur_shape_seq = cs.shape_seq;
-				free(bgra);
-			}
+			int n = wayrdp_capture_cursor_shape(cap, bgra, cs.width * cs.height * 4);
+			if (n == cs.width * cs.height * 4 && peer_send_pointer_shape(client, &cs, bgra))
+				ctx->cur_shape_seq = cs.shape_seq;
+			free(bgra);
 		}
 	}
-
-	if (!ctx->cur_sent || cs.pos_seq != ctx->cur_pos_seq)
-	{
-		POINTER_POSITION_UPDATE pos = { .xPos = (UINT32)cs.x, .yPos = (UINT32)cs.y };
-		if (client->context->update->pointer->PointerPosition(client->context, &pos))
-			ctx->cur_pos_seq = cs.pos_seq;
-	}
-	ctx->cur_sent = TRUE;
 }
 
 static DWORD WINAPI peer_mainloop(LPVOID arg)
@@ -513,9 +525,9 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wlog_error("peer: streaming failed");
 			break;
 		}
-		/* Forward the live cursor as RDP pointer updates (touch clients have no
-		 * local cursor and rely entirely on these). */
-		if (ctx->session && params->capture)
+		/* Forward the cursor shape as RDP pointer updates (touch clients have no local
+		 * cursor and rely on these). WAYRDP_NO_CURSOR=1 is an escape hatch to disable it. */
+		if (ctx->session && params->capture && !getenv("WAYRDP_NO_CURSOR"))
 			peer_push_cursor(client, ctx, params->capture);
 	}
 

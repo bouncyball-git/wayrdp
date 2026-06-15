@@ -28,6 +28,10 @@ int wayrdp_session_tick(wayrdp_session* s);
 /* Record a client FrameAcknowledge (flow control). */
 void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id);
 
+/* Client sent SUSPEND_FRAME_ACKNOWLEDGEMENT (it will no longer ack frames, as MS
+ * mobile clients do). Stop gating on acks so the stream doesn't freeze. */
+void wayrdp_session_suspend_acks(wayrdp_session* s);
+
 void wayrdp_session_stop(wayrdp_session* s);
 
 #endif /* WAYRDP_SESSION_H */

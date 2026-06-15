@@ -12,6 +12,10 @@
 /* Cap on frames sent but not yet acknowledged, so we don't outrun the client. */
 #define WAYRDP_MAX_INFLIGHT 2
 
+/* If the inflight gate stays blocked this long, assume the client isn't acking and
+ * stop gating (a freeze is worse than briefly outrunning a non-acking client). */
+#define WAYRDP_ACK_TIMEOUT_MS 500
+
 /* Max changed rectangles sent per frame (matches the capture's damage cap). */
 #define WAYRDP_MAX_DAMAGE_RECTS 96
 
@@ -24,7 +28,9 @@ struct wayrdp_session
 	int                  width, height;
 	uint32_t             frame_id;
 	uint32_t             last_ack;
-	uint32_t             start_ms; /* session_start wall time, for first-paint latency */
+	uint32_t             start_ms;       /* session_start wall time, for first-paint latency */
+	uint32_t             stall_since_ms; /* when the inflight gate first blocked (0 = not) */
+	int                  ack_suspended;  /* client won't ack (SUSPEND PDU or timeout) → no gate */
 	/* Until the first frame is actually transmitted, keep forcing the capture to
 	 * deliver a full-surface frame every tick. A pipelined encoder (NVENC) buffers
 	 * several inputs before emitting its first packet, so a single forced frame onto
@@ -214,9 +220,28 @@ static int tick_full(wayrdp_session* s, const uint8_t* bgrx, int stride)
 
 int wayrdp_session_tick(wayrdp_session* s)
 {
-	/* Flow control: keep at most WAYRDP_MAX_INFLIGHT unacknowledged frames. */
-	if (s->frame_id - s->last_ack >= WAYRDP_MAX_INFLIGHT)
-		return 1;
+	/* Flow control: keep at most WAYRDP_MAX_INFLIGHT unacknowledged frames — unless the
+	 * client has stopped acking. MS mobile clients suspend frame-acks (handled in the
+	 * ack callback); some just never ack at all, so as a safety net we also disable the
+	 * gate if it stays blocked past WAYRDP_ACK_TIMEOUT_MS. Either way the screen must
+	 * never freeze waiting on an ack that isn't coming. */
+	if (!s->ack_suspended && s->frame_id - s->last_ack >= WAYRDP_MAX_INFLIGHT)
+	{
+		const uint32_t now = now_ms();
+		if (s->stall_since_ms == 0)
+			s->stall_since_ms = now;
+		if (now - s->stall_since_ms >= WAYRDP_ACK_TIMEOUT_MS)
+		{
+			wlog_warn("session: GFX frame-acks stalled %ums (frame_id=%u last_ack=%u) — "
+			          "disabling ack flow control",
+			          now - s->stall_since_ms, s->frame_id, s->last_ack);
+			s->ack_suspended = 1; /* latched for the rest of the session */
+		}
+		else
+			return 1;
+	}
+	else
+		s->stall_since_ms = 0;
 
 	/* Until the initial paint is delivered, force a full-surface frame every tick so
 	 * we keep feeding a pipelined encoder until it emits — and so a client landing on
@@ -242,8 +267,19 @@ int wayrdp_session_tick(wayrdp_session* s)
 
 void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id)
 {
+	if (s->last_ack == 0)
+		wlog_info("session: first GFX frame-ack received (frameId=%u)", frame_id);
 	if (frame_id > s->last_ack)
 		s->last_ack = frame_id;
+}
+
+void wayrdp_session_suspend_acks(wayrdp_session* s)
+{
+	if (!s->ack_suspended)
+	{
+		s->ack_suspended = 1;
+		wlog_info("session: client suspended GFX frame-acks — ack flow control disabled");
+	}
 }
 
 void wayrdp_session_stop(wayrdp_session* s)
