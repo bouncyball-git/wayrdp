@@ -57,7 +57,20 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 	else if (strcmp(key, "logout-on-release") == 0)
 		cfg->logout_on_release = parse_bool(val);
 	else if (strcmp(key, "ntlm-sam") == 0)
-		cfg->ntlm_sam = stash(s_ntlm, sizeof(s_ntlm), val);
+	{
+		/* A set ntlm-sam key is the NLA master switch (NLA when the file then exists,
+		 * else TLS fallback). Expand a leading ~/ since config values aren't shell-
+		 * expanded. */
+		const char* home = getenv("HOME");
+		if (val[0] == '~' && val[1] == '/' && home)
+		{
+			char exp[1024];
+			snprintf(exp, sizeof(exp), "%s/%s", home, val + 2);
+			cfg->ntlm_sam = stash(s_ntlm, sizeof(s_ntlm), exp);
+		}
+		else
+			cfg->ntlm_sam = stash(s_ntlm, sizeof(s_ntlm), val);
+	}
 	else if (strcmp(key, "h264-bitrate") == 0)
 		cfg->h264_bitrate_kbps = (int)strtol(val, NULL, 10);
 	else if (strcmp(key, "h264-encoder") == 0)

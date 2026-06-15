@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <freerdp/channels/channels.h> /* FreeRDP_InitWtsApi */
 #include <freerdp/listener.h>
@@ -122,9 +123,10 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 		.logout_on_release = cfg->logout_on_release != 0,
 	};
 	wayrdp_auth_init(&auth_cfg);
+	const bool nla = cfg->ntlm_sam && access(cfg->ntlm_sam, R_OK) == 0;
 	wlog_info("auth: PAM service '%s', %s, reconnect window %ds, on-release: %s",
 	          cfg->pam_service ? cfg->pam_service : "wayrdp",
-	          cfg->ntlm_sam ? "NLA (NTLM SAM)" : "TLS-only", cfg->reconnect_window_s,
+	          nla ? "NLA (NTLM SAM) + TLS" : "TLS-only + PAM", cfg->reconnect_window_s,
 	          cfg->logout_on_release ? "terminate-user"
 	                                 : (cfg->lock_on_release ? "lock-session" : "keep"));
 

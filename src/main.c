@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <getopt.h>
 #include <pwd.h>
 #include <signal.h>
@@ -5,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,7 +74,11 @@ static void usage(const char* argv0)
 	       "(default: 30)\n"
 	       "  --lock-on-release  Lock the desktop on disconnect (default: leave it unlocked)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
-	       "  --ntlm-sam FILE    Enable NLA, validating against this NTLM SAM file (else TLS+PAM)\n"
+	       "  --set-nla-password Set the NLA password (writes its NT hash to the SAM file), exit.\n"
+	       "                     NLA's secret is separate from your login password (NTLM≠PAM).\n"
+	       "  --ntlm-sam FILE    Use NLA with this NTLM SAM file. NLA is the master-switched by the\n"
+	       "                     'ntlm-sam' config key (set by default → NLA when the file exists,\n"
+	       "                     TLS+PAM if not; comment it out to disable NLA entirely).\n"
 	       "  --reset-consent    Forget the saved portal consent and re-prompt (to pick a "
 	       "monitor)\n"
 	       "  --h264-bitrate KBPS  AVC420 bitrate in kbps (0 = auto, resolution-scaled)\n"
@@ -89,6 +96,194 @@ static void usage(const char* argv0)
 	       "  --version          Print version and exit\n"
 	       "  --help             Print this help and exit\n",
 	       argv0, WAYRDP_DEFAULT_PORT);
+}
+
+/* Read a line from stdin with terminal echo off (for password entry). Returns 0 on
+ * success; trailing CR/LF stripped. */
+static int read_secret(const char* prompt, char* buf, size_t len)
+{
+	fputs(prompt, stdout);
+	fflush(stdout);
+
+	struct termios old;
+	const int      tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &old) == 0;
+	if (tty)
+	{
+		struct termios noecho = old;
+		noecho.c_lflag &= ~(tcflag_t)ECHO;
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &noecho);
+	}
+
+	char* r = fgets(buf, (int)len, stdin);
+	if (tty)
+	{
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+		fputs("\n", stdout);
+	}
+	if (!r)
+		return -1;
+	buf[strcspn(buf, "\r\n")] = '\0';
+	return 0;
+}
+
+/* One-shot MD4 (RFC 1320). We carry our own because the NT hash is MD4-based and
+ * OpenSSL 3 dropped MD4 from the default provider, so WinPR's NTOWFv1A fails at
+ * runtime. Only used here for provisioning; server-side NLA needs no MD4. */
+static void md4(const uint8_t* msg, size_t len, uint8_t out[16])
+{
+	uint32_t a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+	size_t   total = len + 1;
+	while (total % 64 != 56)
+		total++;
+	total += 8;
+	uint8_t* m = calloc(1, total);
+	if (!m)
+		return;
+	memcpy(m, msg, len);
+	m[len] = 0x80;
+	uint64_t bits = (uint64_t)len * 8;
+	for (int i = 0; i < 8; i++)
+		m[total - 8 + i] = (uint8_t)((bits >> (8 * i)) & 0xFF);
+
+#define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+#define MF(x, y, z) (((x) & (y)) | (~(x) & (z)))
+#define MG(x, y, z) (((x) & (y)) | ((x) & (z)) | ((y) & (z)))
+#define MH(x, y, z) ((x) ^ (y) ^ (z))
+	for (size_t off = 0; off < total; off += 64)
+	{
+		uint32_t X[16];
+		for (int i = 0; i < 16; i++)
+			X[i] = (uint32_t)m[off + 4 * i] | ((uint32_t)m[off + 4 * i + 1] << 8) |
+			       ((uint32_t)m[off + 4 * i + 2] << 16) | ((uint32_t)m[off + 4 * i + 3] << 24);
+		uint32_t a = a0, b = b0, c = c0, d = d0;
+#define R1(a, b, c, d, k, s) (a) = ROL((a) + MF(b, c, d) + X[k], s)
+		R1(a, b, c, d, 0, 3); R1(d, a, b, c, 1, 7); R1(c, d, a, b, 2, 11); R1(b, c, d, a, 3, 19);
+		R1(a, b, c, d, 4, 3); R1(d, a, b, c, 5, 7); R1(c, d, a, b, 6, 11); R1(b, c, d, a, 7, 19);
+		R1(a, b, c, d, 8, 3); R1(d, a, b, c, 9, 7); R1(c, d, a, b, 10, 11); R1(b, c, d, a, 11, 19);
+		R1(a, b, c, d, 12, 3); R1(d, a, b, c, 13, 7); R1(c, d, a, b, 14, 11); R1(b, c, d, a, 15, 19);
+#define R2(a, b, c, d, k, s) (a) = ROL((a) + MG(b, c, d) + X[k] + 0x5a827999, s)
+		R2(a, b, c, d, 0, 3); R2(d, a, b, c, 4, 5); R2(c, d, a, b, 8, 9); R2(b, c, d, a, 12, 13);
+		R2(a, b, c, d, 1, 3); R2(d, a, b, c, 5, 5); R2(c, d, a, b, 9, 9); R2(b, c, d, a, 13, 13);
+		R2(a, b, c, d, 2, 3); R2(d, a, b, c, 6, 5); R2(c, d, a, b, 10, 9); R2(b, c, d, a, 14, 13);
+		R2(a, b, c, d, 3, 3); R2(d, a, b, c, 7, 5); R2(c, d, a, b, 11, 9); R2(b, c, d, a, 15, 13);
+#define R3(a, b, c, d, k, s) (a) = ROL((a) + MH(b, c, d) + X[k] + 0x6ed9eba1, s)
+		R3(a, b, c, d, 0, 3); R3(d, a, b, c, 8, 9); R3(c, d, a, b, 4, 11); R3(b, c, d, a, 12, 15);
+		R3(a, b, c, d, 2, 3); R3(d, a, b, c, 10, 9); R3(c, d, a, b, 6, 11); R3(b, c, d, a, 14, 15);
+		R3(a, b, c, d, 1, 3); R3(d, a, b, c, 9, 9); R3(c, d, a, b, 5, 11); R3(b, c, d, a, 13, 15);
+		R3(a, b, c, d, 3, 3); R3(d, a, b, c, 11, 9); R3(c, d, a, b, 7, 11); R3(b, c, d, a, 15, 15);
+#undef R1
+#undef R2
+#undef R3
+		a0 += a; b0 += b; c0 += c; d0 += d;
+	}
+#undef ROL
+#undef MF
+#undef MG
+#undef MH
+	const uint32_t v[4] = { a0, b0, c0, d0 };
+	for (int i = 0; i < 4; i++)
+	{
+		out[4 * i] = (uint8_t)(v[i] & 0xFF);
+		out[4 * i + 1] = (uint8_t)((v[i] >> 8) & 0xFF);
+		out[4 * i + 2] = (uint8_t)((v[i] >> 16) & 0xFF);
+		out[4 * i + 3] = (uint8_t)((v[i] >> 24) & 0xFF);
+	}
+	explicit_bzero(m, total);
+	free(m);
+}
+
+/* NT hash = MD4(UTF-16LE(password)). ASCII passwords only (each byte → byte,0);
+ * a non-ASCII byte returns -1 since we don't carry a full UTF-8→UTF-16 converter. */
+static int nt_hash(const char* pw, uint8_t out[16])
+{
+	const size_t n = strlen(pw);
+	uint8_t*     u16 = calloc(n ? n : 1, 2);
+	if (!u16)
+		return -1;
+	for (size_t i = 0; i < n; i++)
+	{
+		if ((unsigned char)pw[i] >= 0x80)
+		{
+			explicit_bzero(u16, n * 2);
+			free(u16);
+			return -1;
+		}
+		u16[2 * i] = (uint8_t)pw[i];
+	}
+	md4(u16, n * 2, out);
+	explicit_bzero(u16, n * 2);
+	free(u16);
+	return 0;
+}
+
+/* --set-nla-password: provision the NLA credential. NLA (CredSSP/NTLM) authenticates
+ * against an NT password hash, which PAM cannot provide — so we compute it here and
+ * write a WinPR SAM file ("user:::NTHASH:"). NLA turns on automatically when this file
+ * exists. The NLA secret is independent of the system login password (NTLM limitation). */
+static int run_set_nla_password(const char* sam_path, const char* user)
+{
+	if (!user || !*user)
+	{
+		fprintf(stderr, "set-nla-password: could not determine the user\n");
+		return 1;
+	}
+
+	char p1[256], p2[256];
+	if (read_secret("NLA password: ", p1, sizeof(p1)) != 0 ||
+	    read_secret("Confirm password: ", p2, sizeof(p2)) != 0)
+		return 1;
+	if (strcmp(p1, p2) != 0)
+	{
+		fprintf(stderr, "set-nla-password: passwords do not match\n");
+		return 1;
+	}
+	if (!*p1)
+	{
+		fprintf(stderr, "set-nla-password: empty password\n");
+		return 1;
+	}
+
+	uint8_t nt[16];
+	if (nt_hash(p1, nt) != 0)
+	{
+		fprintf(stderr, "set-nla-password: only ASCII passwords are supported "
+		                "(NTLM NT hash, no UTF-8→UTF-16 converter)\n");
+		explicit_bzero(p1, sizeof(p1));
+		explicit_bzero(p2, sizeof(p2));
+		return 1;
+	}
+	char hex[33];
+	for (int i = 0; i < 16; i++)
+		snprintf(hex + i * 2, 3, "%02X", nt[i]);
+
+	/* Ensure the parent directory exists (best-effort), then write 0600. */
+	char dir[1024];
+	snprintf(dir, sizeof(dir), "%s", sam_path);
+	char* slash = strrchr(dir, '/');
+	if (slash)
+	{
+		*slash = '\0';
+		mkdir(dir, 0700); /* ignore EEXIST */
+	}
+
+	FILE* f = fopen(sam_path, "we");
+	if (!f)
+	{
+		fprintf(stderr, "set-nla-password: cannot write %s: %s\n", sam_path, strerror(errno));
+		return 1;
+	}
+	fchmod(fileno(f), 0600);
+	fprintf(f, "%s:::%s:\n", user, hex);
+	fclose(f);
+
+	explicit_bzero(p1, sizeof(p1));
+	explicit_bzero(p2, sizeof(p2));
+	explicit_bzero(nt, sizeof(nt));
+
+	printf("Wrote NLA credential for '%s' to %s.\n", user, sam_path);
+	printf("NLA is used on the next start when 'ntlm-sam' is enabled in the config "
+	       "(it is by default); comment it out to disable NLA.\n");
+	return 0;
 }
 
 #ifdef WAYRDP_DIAGNOSTICS
@@ -418,6 +613,7 @@ int main(int argc, char** argv)
 
 	const char* token_path = NULL;
 	int         reset_consent = 0;
+	int         set_nla_password = 0;
 #ifdef WAYRDP_DIAGNOSTICS
 	int capture_test = 0;
 	int input_test = 0;
@@ -441,6 +637,7 @@ int main(int argc, char** argv)
 		OPT_LOGOUT_ON_RELEASE,
 		OPT_LOCK_ON_RELEASE,
 		OPT_NTLM_SAM,
+		OPT_SET_NLA_PASSWORD,
 		OPT_RESET_CONSENT,
 		OPT_H264_BITRATE,
 		OPT_H264_ENCODER,
@@ -459,6 +656,7 @@ int main(int argc, char** argv)
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "lock-on-release", no_argument, NULL, OPT_LOCK_ON_RELEASE },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
+		{ "set-nla-password", no_argument, NULL, OPT_SET_NLA_PASSWORD },
 		{ "reset-consent", no_argument, NULL, OPT_RESET_CONSENT },
 		{ "h264-bitrate", required_argument, NULL, OPT_H264_BITRATE },
 		{ "h264-encoder", required_argument, NULL, OPT_H264_ENCODER },
@@ -546,6 +744,9 @@ int main(int argc, char** argv)
 			case OPT_NTLM_SAM:
 				cfg.ntlm_sam = optarg;
 				break;
+			case OPT_SET_NLA_PASSWORD:
+				set_nla_password = 1;
+				break;
 			case OPT_RESET_CONSENT:
 				reset_consent = 1;
 				break;
@@ -614,6 +815,29 @@ int main(int argc, char** argv)
 			allow[allow_n++] = pw->pw_name;
 	}
 	cfg.allow_users = allow;
+
+	/* Provision the NLA credential and exit (one-shot admin command). Write to the
+	 * configured SAM path if set, else the default under XDG config. The SAM user is
+	 * the primary allowed user — the account the client authenticates as. */
+	if (set_nla_password)
+	{
+		char        sam_buf[1024];
+		const char* sam_path = cfg.ntlm_sam;
+		if (!sam_path)
+		{
+			const char* xdg = getenv("XDG_CONFIG_HOME");
+			const char* home = getenv("HOME");
+			if (xdg && *xdg)
+				snprintf(sam_buf, sizeof(sam_buf), "%s/wayrdp/sam", xdg);
+			else if (home && *home)
+				snprintf(sam_buf, sizeof(sam_buf), "%s/.config/wayrdp/sam", home);
+			else
+				snprintf(sam_buf, sizeof(sam_buf), "sam");
+			sam_path = sam_buf;
+		}
+		return run_set_nla_password(sam_path, allow_n ? allow[0] : NULL) == 0 ? EXIT_SUCCESS
+		                                                                      : EXIT_FAILURE;
+	}
 
 	struct sigaction sa = { 0 };
 	sa.sa_handler = on_signal;

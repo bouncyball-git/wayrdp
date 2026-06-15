@@ -39,8 +39,13 @@ codec = auto
 # no-avc = true
 
 # --- Security ---
-# Enable NLA by pointing at an NTLM SAM file (otherwise TLS-only + PAM).
-# ntlm-sam = /etc/wayrdp/sam
+# NLA (Network Level Authentication). The 'ntlm-sam' key is the master switch:
+#   set (the default below): use NLA when the SAM file exists, else fall back to
+#                            TLS + PAM.
+#   commented out:           never use NLA, even if a SAM file is present.
+# Set the NLA password with `wayrdp --set-nla-password` (writes the NT hash here).
+# NLA's secret is SEPARATE from your system login password (NTLM can't use PAM).
+ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---
 # token = ~/.config/wayrdp/portal-token   # restore-token cache path

@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
@@ -306,9 +307,10 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 		return FALSE;
 	}
 
-	/* NLA only when a SAM file is supplied (NTLM needs hashes PAM can't give);
-	 * otherwise TLS-only with PAM auth in the Logon callback. */
-	const BOOL nla = params->ntlm_sam != NULL;
+	/* NLA only when the NTLM SAM file actually exists (NTLM needs hashes PAM can't
+	 * give — provision it with `wayrdp --set-nla-password`); otherwise TLS-only with
+	 * PAM auth in the Logon callback. */
+	const BOOL nla = params->ntlm_sam != NULL && access(params->ntlm_sam, R_OK) == 0;
 	if (nla && !freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, params->ntlm_sam))
 	{
 		wlog_error("peer: failed to set NTLM SAM file");
