@@ -182,8 +182,15 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
  * buffering), <0 on error. */
 static int tick_full(wayrdp_session* s, const uint8_t* bgrx, int stride)
 {
+	/* Pass the compositor's damage to the encoder. Progressive compresses only the
+	 * changed tiles (one stream, still one full-surface SurfaceCommand); AVC420
+	 * ignores it. A forced repaint arrives as full=1 (see grab) → whole surface. */
+	wayrdp_rect dmg[WAYRDP_MAX_DAMAGE_RECTS];
+	int         full = 0;
+	int         n = wayrdp_capture_damage(s->cap, dmg, WAYRDP_MAX_DAMAGE_RECTS, &full);
+
 	wayrdp_encoded_frame frame;
-	int                  rc = wayrdp_encoder_frame(s->enc, bgrx, stride, &frame);
+	int                  rc = wayrdp_encoder_frame(s->enc, bgrx, stride, dmg, n, full, &frame);
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: encoder produced no new data (pipeline warmup) */
 

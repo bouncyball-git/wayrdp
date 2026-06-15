@@ -65,10 +65,13 @@ typedef struct wayrdp_encoder wayrdp_encoder;
 wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, int bitrate_kbps,
                                     wayrdp_h264_encoder h264_enc);
 
-/* Encode one full-frame BGRx buffer. Returns 0 with *out filled on success, >0
- * if there was no new data, <0 on error. */
+/* Encode one BGRx surface. `rects[0..n)` are the damaged regions and `full` forces
+ * a whole-surface encode; Progressive uses them to compress only the changed tiles
+ * (one stream, still one full-surface SurfaceCommand). AVC420 ignores them (H.264
+ * does its own temporal compression). Returns 0 with *out filled on success, >0 if
+ * there was no new data, <0 on error. */
 int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
-                         wayrdp_encoded_frame* out);
+                         const wayrdp_rect* rects, int n, int full, wayrdp_encoded_frame* out);
 
 /* Encode `n` damage rects at once (the damage path, docs/MULTICODEC.md P2a),
  * filling out[0..n) — each out->data is encoder-owned and valid until the next

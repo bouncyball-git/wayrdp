@@ -36,6 +36,8 @@ typedef struct
 	BOOL                 gfx_opened;      /* GFX dynamic channel Open() succeeded */
 	BOOL                 caps_ready;      /* CapsConfirm sent + surface created */
 	BOOL                 resize_requested; /* DesktopResize to capture size issued */
+	BOOL                 resizing;         /* following a host resolution change; the GFX
+	                                        * surface is rebuilt on the next reactivation */
 	UINT16               surface_id;
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
 	wayrdp_codec         codec;        /* negotiated codec (set at CapsConfirm) */

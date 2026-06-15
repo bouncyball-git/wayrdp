@@ -13,6 +13,11 @@ BOOL wayrdp_gfx_init(wayrdp_peer_context* ctx);
  * drdynvc has reached the READY state). */
 BOOL wayrdp_gfx_open(wayrdp_peer_context* ctx);
 
+/* Rebuild the surface at the current ctx->cap_w/cap_h after a host resolution
+ * change (DeleteSurface + ResetGraphics + CreateSurface + Map). Call once the
+ * client has reactivated at the new desktop size. */
+BOOL wayrdp_gfx_resize(wayrdp_peer_context* ctx);
+
 /* Tear down the RDPGFX server context. */
 void wayrdp_gfx_uninit(wayrdp_peer_context* ctx);
 

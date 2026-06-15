@@ -40,20 +40,63 @@ wayrdp_progressive* wayrdp_progressive_open(int width, int height)
 }
 
 int wayrdp_progressive_frame(wayrdp_progressive* p, const uint8_t* bgrx, int stride,
-                             const uint8_t** out, size_t* out_len)
+                             const wayrdp_rect* rects, int n, int full, const uint8_t** out,
+                             size_t* out_len)
 {
-	REGION16     region;
-	RECTANGLE_16 rect = {
-		.left = 0,
-		.top = 0,
-		.right = (UINT16)p->width,
-		.bottom = (UINT16)p->height,
-	};
+	REGION16 region;
 	region16_init(&region);
-	if (!region16_union_rect(&region, &region, &rect))
+
+	if (full || n <= 0 || !rects)
 	{
-		region16_uninit(&region);
-		return -1;
+		/* Whole-surface encode (forced repaint / no damage info). */
+		RECTANGLE_16 rect = {
+			.left = 0, .top = 0, .right = (UINT16)p->width, .bottom = (UINT16)p->height
+		};
+		if (!region16_union_rect(&region, &region, &rect))
+		{
+			region16_uninit(&region);
+			return -1;
+		}
+	}
+	else
+	{
+		/* Union the damaged rects (clamped to the surface) so progressive_compress
+		 * only touches the tiles that actually changed — a mostly-static screen then
+		 * costs a handful of tiles instead of the whole 2560x1440 surface. */
+		for (int i = 0; i < n; i++)
+		{
+			int x = rects[i].x, y = rects[i].y, w = rects[i].w, h = rects[i].h;
+			if (x < 0)
+			{
+				w += x;
+				x = 0;
+			}
+			if (y < 0)
+			{
+				h += y;
+				y = 0;
+			}
+			if (w > p->width - x)
+				w = p->width - x;
+			if (h > p->height - y)
+				h = p->height - y;
+			if (w <= 0 || h <= 0)
+				continue;
+			RECTANGLE_16 rect = {
+				.left = (UINT16)x, .top = (UINT16)y, .right = (UINT16)(x + w),
+				.bottom = (UINT16)(y + h)
+			};
+			if (!region16_union_rect(&region, &region, &rect))
+			{
+				region16_uninit(&region);
+				return -1;
+			}
+		}
+		if (region16_n_rects(&region) == 0)
+		{
+			region16_uninit(&region); /* nothing valid to send */
+			return 1;
+		}
 	}
 
 	BYTE*  dst = NULL;

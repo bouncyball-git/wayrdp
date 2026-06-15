@@ -80,10 +80,11 @@ wayrdp_encoder* wayrdp_encoder_open(wayrdp_codec codec, int width, int height, i
 }
 
 int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
-                         wayrdp_encoded_frame* out)
+                         const wayrdp_rect* rects, int n, int full, wayrdp_encoded_frame* out)
 {
 	if (enc->codec == WAYRDP_CODEC_AVC420)
 	{
+		/* H.264 handles temporal redundancy itself; the damage region is irrelevant. */
 		int rc = wayrdp_h264_frame(enc->u.h264, bgrx, stride, &enc->avc420);
 		if (rc != 0)
 			return rc;
@@ -106,7 +107,9 @@ int wayrdp_encoder_frame(wayrdp_encoder* enc, const uint8_t* bgrx, int stride,
 	}
 	else
 	{
-		rc = wayrdp_progressive_frame(enc->u.prog, bgrx, stride, &data, &len);
+		/* Progressive: compress only the damaged tiles (huge win on a near-static
+		 * screen); `full`/no-damage falls back to the whole surface. */
+		rc = wayrdp_progressive_frame(enc->u.prog, bgrx, stride, rects, n, full, &data, &len);
 		if (rc != 0)
 			return rc;
 		out->codec_id = RDPGFX_CODECID_CAPROGRESSIVE;

@@ -299,10 +299,56 @@ static BOOL peer_activate(freerdp_peer* client)
 		return client->context->update->DesktopResize(client->context->update->context);
 	}
 
+	/* Reactivation after a host display-resolution change (peer_begin_resize): the
+	 * desktop now matches the new capture size, so rebuild the GFX surface at it and
+	 * re-arm caps_ready — the peer loop then restarts the session + input. */
+	if (ctx->resizing)
+	{
+		ctx->resizing = FALSE;
+		if (!wayrdp_gfx_resize(ctx))
+			return FALSE;
+		ctx->caps_ready = TRUE;
+		wlog_info("peer: reactivated at %dx%d after host resize", ctx->cap_w, ctx->cap_h);
+	}
+
 	wlog_info("peer: activated %" PRIu32 "x%" PRIu32,
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 	return TRUE;
+}
+
+/* The live capture changed resolution (host display mode change). Tear down the
+ * stream + input bound to the old geometry and issue a server-side DesktopResize;
+ * peer_activate rebuilds the GFX surface on reactivation and the peer loop restarts
+ * the session at the new size. */
+static void peer_begin_resize(freerdp_peer* client, wayrdp_peer_context* ctx,
+                              const wayrdp_capture_info* ci)
+{
+	rdpSettings* settings = client->context->settings;
+	wlog_info("peer: host display resized %dx%d -> %dx%d, following", ctx->cap_w, ctx->cap_h,
+	          ci->width, ci->height);
+
+	if (ctx->session)
+	{
+		wayrdp_session_stop(ctx->session);
+		ctx->session = NULL;
+	}
+	if (ctx->input)
+	{
+		wayrdp_input_close(ctx->input);
+		ctx->input = NULL;
+	}
+
+	ctx->cap_w = ci->width;
+	ctx->cap_h = ci->height;
+	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ci->width);
+	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ci->height);
+
+	ctx->caps_ready = FALSE;       /* the surface is stale until rebuilt post-reactivation */
+	ctx->resizing = TRUE;          /* peer_activate rebuilds the surface + re-arms caps_ready */
+	ctx->resize_requested = FALSE; /* allow peer_activate one DesktopResize retry if needed */
+
+	(void)client->context->update->DesktopResize(client->context->update->context);
 }
 
 /* Configure TLS-only security and load the dev certificate. Mirrors FreeRDP's
@@ -583,6 +629,19 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 					break;
 				}
 			}
+		}
+
+		/* Follow host display-resolution changes: when the live capture size no longer
+		 * matches what the surface/encoder were built for, rebuild at the new size
+		 * (DesktopResize → reactivate → new surface → session restart). Gated on
+		 * caps_ready so it only runs once streaming is established, and on !resizing so
+		 * a rebuild already in flight isn't retriggered. */
+		if (ctx->caps_ready && !ctx->resizing && params->capture)
+		{
+			wayrdp_capture_info ci;
+			wayrdp_capture_info_get(params->capture, &ci);
+			if (ci.width > 0 && (ci.width != ctx->cap_w || ci.height != ctx->cap_h))
+				peer_begin_resize(client, ctx, &ci);
 		}
 
 		/* Once GFX is ready, start the capture→encode→send session and push a

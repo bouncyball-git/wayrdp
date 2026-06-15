@@ -250,6 +250,19 @@ BOOL wayrdp_gfx_open(wayrdp_peer_context* ctx)
 	return TRUE;
 }
 
+BOOL wayrdp_gfx_resize(wayrdp_peer_context* ctx)
+{
+	if (!ctx->gfx || !ctx->gfx_opened)
+		return TRUE; /* channel not up yet — nothing to rebuild */
+
+	/* Drop the old surface, then ResetGraphics + CreateSurface + Map at the new
+	 * capture size (gfx_setup_surface reads ctx->cap_w/cap_h). ResetGraphics re-bases
+	 * the graphics output; DeleteSurface is best-effort cleanup of the id we reuse. */
+	RDPGFX_DELETE_SURFACE_PDU del = { .surfaceId = ctx->surface_id };
+	(void)ctx->gfx->DeleteSurface(ctx->gfx, &del);
+	return gfx_setup_surface(ctx);
+}
+
 void wayrdp_gfx_uninit(wayrdp_peer_context* ctx)
 {
 	if (!ctx->gfx)
