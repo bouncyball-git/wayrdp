@@ -98,9 +98,14 @@ release builds use NVENC.
 ./install.sh        # PREFIX=/usr/local by default
 ```
 
-Installs the release binary, `/etc/pam.d/wayrdp`, the `/dev/uinput` udev rule
-(adds you to the `input` group — re-login afterward), a systemd **user** service,
-and a default `~/.config/wayrdp/wayrdp.conf`. Then:
+Installs the release binary, `/etc/pam.d/wayrdp`, the `/dev/uinput` udev rule +
+`uinput` module autoload, adds you to the `input` group, a systemd **user**
+service, and a default `~/.config/wayrdp/wayrdp.conf`.
+
+**Reboot afterward** — a new `input` group only reaches graphical-session
+processes after a full reboot (a GUI log out/in usually doesn't refresh it, and
+`sg`/`newgrp` can't be used because they break the desktop portal's screen-cast).
+Then:
 
 ```bash
 systemctl --user enable --now wayrdp
