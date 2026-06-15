@@ -267,8 +267,6 @@ int wayrdp_session_tick(wayrdp_session* s)
 
 void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id)
 {
-	if (s->last_ack == 0)
-		wlog_info("session: first GFX frame-ack received (frameId=%u)", frame_id);
 	if (frame_id > s->last_ack)
 		s->last_ack = frame_id;
 }
