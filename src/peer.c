@@ -124,6 +124,27 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	return TRUE;
 }
 
+/* Unicode keyboard input (soft keyboards / IME send this instead of scancodes).
+ * Type the character on key-down; the release is implicit in the injected tap. */
+static BOOL peer_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT16 code)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	if (ctx->input && (flags & KBD_FLAGS_RELEASE) == 0)
+		wayrdp_input_unicode(ctx->input, code);
+	return TRUE;
+}
+
+/* Lock-key state sync (sent at focus-in / connect). */
+static BOOL peer_synchronize_event(rdpInput* input, UINT32 flags)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	if (ctx->input)
+		wayrdp_input_sync_locks(ctx->input, (flags & KBD_SYNC_CAPS_LOCK) != 0,
+		                        (flags & KBD_SYNC_NUM_LOCK) != 0,
+		                        (flags & KBD_SYNC_SCROLL_LOCK) != 0);
+	return TRUE;
+}
+
 static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
@@ -160,6 +181,18 @@ static BOOL peer_suppress_output(rdpContext* context, BYTE allow, const RECTANGL
 	if (allow && ctx->session)
 		wayrdp_session_request_full(ctx->session); /* repaint cleanly on resume */
 	wlog_info("peer: client %s display output", allow ? "resumed" : "suppressed");
+	return TRUE;
+}
+
+/* Client asks the server to resend a region (re-expose / restore). We stream
+ * whole frames, so just force a full repaint. */
+static BOOL peer_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_16* areas)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context;
+	(void)count;
+	(void)areas;
+	if (ctx->session)
+		wayrdp_session_request_full(ctx->session);
 	return TRUE;
 }
 
@@ -206,9 +239,12 @@ static BOOL peer_post_connect(freerdp_peer* client)
 
 	rdpInput* input = client->context->input;
 	input->KeyboardEvent = peer_keyboard_event;
+	input->UnicodeKeyboardEvent = peer_unicode_keyboard_event;
+	input->SynchronizeEvent = peer_synchronize_event;
 	input->MouseEvent = peer_mouse_event;
 	input->ExtendedMouseEvent = peer_ext_mouse_event;
 	client->context->update->SuppressOutput = peer_suppress_output;
+	client->context->update->RefreshRect = peer_refresh_rect;
 
 	return wayrdp_gfx_init((wayrdp_peer_context*)client->context);
 }
