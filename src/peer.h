@@ -48,6 +48,9 @@ typedef struct
 	/* Cursor forwarding: last shape seq sent, to detect a shape change (position is
 	 * not forwarded — the client tracks it locally). 0 = nothing sent yet. */
 	uint64_t             cur_shape_seq;
+	/* Client sent Suppress Output (minimized / lost focus): pause all graphics +
+	 * pointer sends until it allows output again, else it protocol-errors. */
+	BOOL                 output_suppressed;
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

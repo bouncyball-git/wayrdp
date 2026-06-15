@@ -32,6 +32,10 @@ void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id);
  * mobile clients do). Stop gating on acks so the stream doesn't freeze. */
 void wayrdp_session_suspend_acks(wayrdp_session* s);
 
+/* Force the next tick to deliver a full-surface frame (e.g. after the client
+ * resumes output following a Suppress Output / minimize). */
+void wayrdp_session_request_full(wayrdp_session* s);
+
 void wayrdp_session_stop(wayrdp_session* s);
 
 #endif /* WAYRDP_SESSION_H */

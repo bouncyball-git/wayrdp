@@ -148,6 +148,21 @@ static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 	return TRUE;
 }
 
+/* Client minimized / lost focus → it sends Suppress Output (allow=0) and expects
+ * the server to STOP sending display updates; sending anyway makes mstsc and the
+ * MS mobile clients abort with a protocol error. We pause graphics + pointer sends
+ * while suppressed and force a full repaint when output is re-allowed. */
+static BOOL peer_suppress_output(rdpContext* context, BYTE allow, const RECTANGLE_16* area)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context;
+	(void)area;
+	ctx->output_suppressed = (allow == 0);
+	if (allow && ctx->session)
+		wayrdp_session_request_full(ctx->session); /* repaint cleanly on resume */
+	wlog_info("peer: client %s display output", allow ? "resumed" : "suppressed");
+	return TRUE;
+}
+
 static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
@@ -193,6 +208,7 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	input->KeyboardEvent = peer_keyboard_event;
 	input->MouseEvent = peer_mouse_event;
 	input->ExtendedMouseEvent = peer_ext_mouse_event;
+	client->context->update->SuppressOutput = peer_suppress_output;
 
 	return wayrdp_gfx_init((wayrdp_peer_context*)client->context);
 }
@@ -520,15 +536,20 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wayrdp_pointer_geometry(&cinfo, &geom);
 			ctx->input = wayrdp_input_open(&geom);
 		}
-		if (ctx->session && wayrdp_session_tick(ctx->session) < 0)
+		/* While the client suppressed output (minimized / lost focus), send nothing —
+		 * graphics or pointer — or it aborts with a protocol error. */
+		if (ctx->session && !ctx->output_suppressed)
 		{
-			wlog_error("peer: streaming failed");
-			break;
+			if (wayrdp_session_tick(ctx->session) < 0)
+			{
+				wlog_error("peer: streaming failed");
+				break;
+			}
+			/* Forward the cursor shape as RDP pointer updates (touch clients have no
+			 * local cursor and rely on these). WAYRDP_NO_CURSOR=1 disables it. */
+			if (params->capture && !getenv("WAYRDP_NO_CURSOR"))
+				peer_push_cursor(client, ctx, params->capture);
 		}
-		/* Forward the cursor shape as RDP pointer updates (touch clients have no local
-		 * cursor and rely on these). WAYRDP_NO_CURSOR=1 is an escape hatch to disable it. */
-		if (ctx->session && params->capture && !getenv("WAYRDP_NO_CURSOR"))
-			peer_push_cursor(client, ctx, params->capture);
 	}
 
 	wlog_info("peer: disconnecting");

@@ -280,6 +280,11 @@ void wayrdp_session_suspend_acks(wayrdp_session* s)
 	}
 }
 
+void wayrdp_session_request_full(wayrdp_session* s)
+{
+	s->need_initial = 1; /* next tick forces a full-surface frame (see tick logic) */
+}
+
 void wayrdp_session_stop(wayrdp_session* s)
 {
 	if (!s)
