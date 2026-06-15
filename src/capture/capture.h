@@ -40,6 +40,10 @@ int  wayrdp_capture_damage(wayrdp_capture* cap, wayrdp_rect* out, int max, int* 
 /* Force the next grab to deliver a full-surface frame (e.g. a new client connecting
  * onto an idle screen), so the first paint isn't gated on compositor damage. */
 void wayrdp_capture_request_full(wayrdp_capture* cap);
+/* Re-deliver the current frame on the next grab even if unchanged, without forcing
+ * a full repaint — for answering a client RefreshRect on a static screen (the caller
+ * supplies the region to encode). */
+void wayrdp_capture_redeliver(wayrdp_capture* cap);
 /* Snapshot the current cursor position/metadata (cheap; safe to call every poll). */
 void wayrdp_capture_cursor(wayrdp_capture* cap, wayrdp_cursor_state* out);
 /* Copy the current cursor shape as packed BGRA (top-down, width*height*4) into dst.

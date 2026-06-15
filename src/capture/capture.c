@@ -85,6 +85,11 @@ void wayrdp_capture_request_full(wayrdp_capture* c)
 	wayrdp_pw_request_full(c->pw);
 }
 
+void wayrdp_capture_redeliver(wayrdp_capture* c)
+{
+	wayrdp_pw_redeliver(c->pw);
+}
+
 void wayrdp_capture_cursor(wayrdp_capture* c, wayrdp_cursor_state* out)
 {
 	wayrdp_pw_cursor(c->pw, out);

@@ -34,6 +34,11 @@ int wayrdp_pw_damage(wayrdp_pw* p, wayrdp_rect* out, int max, int* full);
  * One-shot: cleared once that grab is served. */
 void wayrdp_pw_request_full(wayrdp_pw* p);
 
+/* Re-deliver the current buffer on the next grab even if unchanged, but WITHOUT
+ * forcing full damage — the consumer supplies the region (a client RefreshRect on
+ * an otherwise static screen). One-shot. */
+void wayrdp_pw_redeliver(wayrdp_pw* p);
+
 /* Cursor (SPA_META_Cursor) accessors — see the capture.h equivalents. */
 void wayrdp_pw_cursor(wayrdp_pw* p, wayrdp_cursor_state* out);
 int  wayrdp_pw_cursor_shape(wayrdp_pw* p, uint8_t* dst, int dst_cap);

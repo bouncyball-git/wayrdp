@@ -201,15 +201,36 @@ static BOOL peer_suppress_output(rdpContext* context, BYTE allow, const RECTANGL
 	return TRUE;
 }
 
-/* Client asks the server to resend a region (re-expose / restore). We stream
- * whole frames, so just force a full repaint. */
+/* Client asks the server to resend regions (re-expose / restore, or a keepalive
+ * probe). Repaint exactly those rectangles — not the whole surface — so a tiny
+ * request (e.g. a 1x1 keepalive) costs ~one tile instead of a full frame. RDP
+ * refresh areas are inclusive; convert to (x,y,w,h) and clamp to the surface. */
 static BOOL peer_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_16* areas)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context;
-	(void)count;
-	(void)areas;
-	if (ctx->session)
-		wayrdp_session_request_full(ctx->session);
+	if (!ctx->session || !areas || count == 0)
+		return TRUE;
+
+	wayrdp_rect rects[64];
+	int         n = 0;
+	for (BYTE i = 0; i < count && n < (int)ARRAYSIZE(rects); i++)
+	{
+		const RECTANGLE_16* a = &areas[i];
+		if (a->right < a->left || a->bottom < a->top)
+			continue;
+		int x = a->left, y = a->top;
+		int w = (int)a->right - (int)a->left + 1; /* inclusive → pixel count */
+		int h = (int)a->bottom - (int)a->top + 1;
+		if (ctx->cap_w > 0 && x + w > ctx->cap_w)
+			w = ctx->cap_w - x;
+		if (ctx->cap_h > 0 && y + h > ctx->cap_h)
+			h = ctx->cap_h - y;
+		if (w <= 0 || h <= 0)
+			continue;
+		rects[n++] = (wayrdp_rect){ .x = x, .y = y, .w = w, .h = h };
+	}
+	if (n > 0)
+		wayrdp_session_request_rects(ctx->session, rects, n);
 	return TRUE;
 }
 

@@ -36,6 +36,11 @@ void wayrdp_session_suspend_acks(wayrdp_session* s);
  * resumes output following a Suppress Output / minimize). */
 void wayrdp_session_request_full(wayrdp_session* s);
 
+/* Repaint specific regions on the next tick (client RefreshRect): encodes just
+ * these rects (plus any compositor damage) from the current frame, re-delivering it
+ * if the screen is static. Cheap — a 1-tile request costs ~one tile. */
+void wayrdp_session_request_rects(wayrdp_session* s, const wayrdp_rect* rects, int n);
+
 void wayrdp_session_stop(wayrdp_session* s);
 
 #endif /* WAYRDP_SESSION_H */

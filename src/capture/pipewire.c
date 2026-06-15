@@ -45,6 +45,9 @@ struct wayrdp_pw
 	int      force_full;    /* one-shot: next grab returns the current buffer as a
 	                         * full-surface frame even if seq is unchanged (a new
 	                         * consumer connecting onto an idle, undamaged screen). */
+	int      redeliver;     /* one-shot: next grab re-returns the current buffer even if
+	                         * seq is unchanged, WITHOUT forcing full damage — the consumer
+	                         * supplies the region (client RefreshRect on a static screen). */
 
 	/* Compositor damage (SPA_META_VideoDamage) accumulated across buffers since the
 	 * last grab — so a consumer that skips intermediate buffers under flow control
@@ -504,7 +507,8 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 	{
 		rc = -1;
 	}
-	else if (!c->have_frame || (c->seq == c->last_grab_seq && !c->force_full))
+	else if (!c->have_frame ||
+	         (c->seq == c->last_grab_seq && !c->force_full && !c->redeliver))
 	{
 		rc = 1; /* no frame, or no new frame since the last grab */
 	}
@@ -524,6 +528,9 @@ int wayrdp_pw_grab(struct wayrdp_pw* c, const uint8_t** bgrx, int* stride)
 			c->dmg_full = 1;
 			c->force_full = 0;
 		}
+		/* A re-deliver (client RefreshRect) hands back the current buffer without
+		 * forcing full damage — the consumer adds the requested region itself. */
+		c->redeliver = 0;
 		/* Snapshot the damage accumulated since the last grab, then reset it. */
 		c->grab_dmg_full = c->dmg_full;
 		c->grab_dmg_n = c->dmg_n;
@@ -541,6 +548,13 @@ void wayrdp_pw_request_full(struct wayrdp_pw* c)
 {
 	pthread_mutex_lock(&c->mu);
 	c->force_full = 1;
+	pthread_mutex_unlock(&c->mu);
+}
+
+void wayrdp_pw_redeliver(struct wayrdp_pw* c)
+{
+	pthread_mutex_lock(&c->mu);
+	c->redeliver = 1;
 	pthread_mutex_unlock(&c->mu);
 }
 

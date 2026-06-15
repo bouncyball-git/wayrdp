@@ -41,6 +41,10 @@ struct wayrdp_session
 	wayrdp_rect*          rects;   /* owned scratch for damage rects */
 	wayrdp_encoded_frame* eframes; /* owned scratch for per-rect encoded output */
 	int                   max_rects;
+	/* Client-requested refresh regions (RefreshRect), to repaint on the next frame
+	 * in addition to compositor damage — e.g. a re-expose, or a keepalive probe. */
+	wayrdp_rect           refresh[WAYRDP_MAX_DAMAGE_RECTS];
+	int                   refresh_n;
 };
 
 static uint32_t now_ms(void)
@@ -109,13 +113,27 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	return s;
 }
 
+/* This grab's damage = compositor VideoDamage plus any pending client RefreshRect
+ * regions (consumed). On a full repaint the client rects are subsumed. */
+static int collect_damage(wayrdp_session* s, wayrdp_rect* out, int max, int* full)
+{
+	int n = wayrdp_capture_damage(s->cap, out, max, full);
+	if (!*full)
+	{
+		for (int i = 0; i < s->refresh_n && n < max; i++)
+			out[n++] = s->refresh[i];
+	}
+	s->refresh_n = 0;
+	return n;
+}
+
 /* Damage path: send only the rects the compositor reported as changed (from the
  * capture's VideoDamage — no diffing here), each as its own ClearCodec
  * SurfaceCommand batched in one StartFrame/EndFrame. Returns 0 sent, <0 on error. */
 static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 {
 	int full = 0;
-	int n = wayrdp_capture_damage(s->cap, s->rects, s->max_rects, &full);
+	int n = collect_damage(s, s->rects, s->max_rects, &full);
 	if (full || n <= 0)
 	{
 		/* Whole-surface repaint (first frame / no damage meta / too fragmented). */
@@ -182,12 +200,13 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
  * buffering), <0 on error. */
 static int tick_full(wayrdp_session* s, const uint8_t* bgrx, int stride)
 {
-	/* Pass the compositor's damage to the encoder. Progressive compresses only the
-	 * changed tiles (one stream, still one full-surface SurfaceCommand); AVC420
-	 * ignores it. A forced repaint arrives as full=1 (see grab) → whole surface. */
+	/* Pass the compositor's damage (plus any client RefreshRect regions) to the
+	 * encoder. Progressive compresses only the changed tiles (one stream, still one
+	 * full-surface SurfaceCommand); AVC420 ignores it. A forced repaint arrives as
+	 * full=1 (see grab) → whole surface. */
 	wayrdp_rect dmg[WAYRDP_MAX_DAMAGE_RECTS];
 	int         full = 0;
-	int         n = wayrdp_capture_damage(s->cap, dmg, WAYRDP_MAX_DAMAGE_RECTS, &full);
+	int         n = collect_damage(s, dmg, WAYRDP_MAX_DAMAGE_RECTS, &full);
 
 	wayrdp_encoded_frame frame;
 	int                  rc = wayrdp_encoder_frame(s->enc, bgrx, stride, dmg, n, full, &frame);
@@ -290,6 +309,24 @@ void wayrdp_session_suspend_acks(wayrdp_session* s)
 void wayrdp_session_request_full(wayrdp_session* s)
 {
 	s->need_initial = 1; /* next tick forces a full-surface frame (see tick logic) */
+}
+
+void wayrdp_session_request_rects(wayrdp_session* s, const wayrdp_rect* rects, int n)
+{
+	if (!s || !rects || n <= 0)
+		return;
+	/* Queue the requested regions and make the capture re-hand us the current frame
+	 * even if nothing changed, so the next tick can repaint just those tiles (a
+	 * client RefreshRect on a static screen). Accumulate up to the rect cap. */
+	for (int i = 0; i < n && s->refresh_n < WAYRDP_MAX_DAMAGE_RECTS; i++)
+	{
+		const wayrdp_rect r = rects[i];
+		if (r.w <= 0 || r.h <= 0)
+			continue;
+		s->refresh[s->refresh_n++] = r;
+	}
+	if (s->refresh_n > 0)
+		wayrdp_capture_redeliver(s->cap);
 }
 
 void wayrdp_session_stop(wayrdp_session* s)
