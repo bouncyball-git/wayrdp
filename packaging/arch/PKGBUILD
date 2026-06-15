@@ -1,0 +1,47 @@
+# Maintainer: bouncyball-git <bouncyballgm@gmail.com>
+#
+# Builds wayrdp from the surrounding working tree (this PKGBUILD lives in
+# packaging/arch/). Produce a package with `./build.sh pkg` from the repo root,
+# or `makepkg -f` from this directory. Install: sudo pacman -U wayrdp-*.pkg.tar.zst
+pkgname=wayrdp
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Wayland-native, single-session RDP server (libfreerdp + xdg-desktop-portal/PipeWire)"
+arch=('x86_64')
+url="https://github.com/bouncyball-git/wayrdp"
+license=('custom')
+depends=('freerdp' 'pipewire' 'ffmpeg' 'pam' 'systemd-libs')
+makedepends=('cmake' 'pkgconf')
+install="$pkgname.install"
+
+build() {
+	cd "$startdir/../.."
+	cmake -S . -B build/pkg \
+		-DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none -DWAYRDP_DIAGNOSTICS=OFF
+	cmake --build build/pkg -j"$(nproc)"
+}
+
+package() {
+	cd "$startdir/../.."
+
+	install -Dm755 build/pkg/wayrdp "$pkgdir/usr/bin/wayrdp"
+	install -Dm644 packaging/pam.d/wayrdp "$pkgdir/etc/pam.d/wayrdp"
+
+	# Input injection: udev rule + module autoload (packaged paths under /usr/lib).
+	install -Dm644 packaging/udev/99-wayrdp-uinput.rules \
+		"$pkgdir/usr/lib/udev/rules.d/99-wayrdp-uinput.rules"
+	install -Dm644 packaging/modules-load.d/wayrdp-uinput.conf \
+		"$pkgdir/usr/lib/modules-load.d/wayrdp-uinput.conf"
+
+	# System-wide per-user service; point ExecStart at the packaged binary path.
+	install -Dm644 packaging/systemd/wayrdp.service \
+		"$pkgdir/usr/lib/systemd/user/wayrdp.service"
+	sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/wayrdp|' \
+		"$pkgdir/usr/lib/systemd/user/wayrdp.service"
+
+	install -Dm644 packaging/wayrdp.conf.example \
+		"$pkgdir/usr/share/wayrdp/wayrdp.conf.example"
+
+	# Per-user setup helper the user runs once after install (group, config, service).
+	install -Dm755 packaging/wayrdp-setup.sh "$pkgdir/usr/bin/wayrdp-setup"
+}

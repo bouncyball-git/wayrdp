@@ -8,16 +8,37 @@ usage() {
 Configure and build wayrdp in one or more modes.
 
   ./build.sh [debug] [release] [asan] [lsan] [fuzz] [--clean]
+  ./build.sh pkg
 
   debug    (default) -O0 -g, diagnostics on             -> build/debug/wayrdp
   release  optimized, no diagnostic test modes (NVENC)  -> build/release/wayrdp
   asan     AddressSanitizer + UBSan (NVENC -> x264)     -> build/asan/wayrdp
   lsan     LeakSanitizer (run with LSAN_OPTIONS=...)    -> build/lsan/wayrdp
   fuzz     libFuzzer parser harnesses (needs clang)     -> build/fuzz/
+  pkg      build an Arch package via makepkg            -> packaging/arch/*.pkg.tar.zst
 
 Several modes build in sequence: e.g. ./build.sh debug asan lsan
 EOF
 }
+
+# 'pkg' is special — it builds an Arch package via makepkg, not a CMake mode.
+for a in "$@"; do
+	[ "$a" = pkg ] || continue
+	cd "$(dirname "$0")"
+	command -v makepkg >/dev/null 2>&1 ||
+		{ echo "build.sh: makepkg not found (install base-devel)" >&2; exit 1; }
+	echo ">> Building Arch package (packaging/arch/PKGBUILD)..."
+	( cd packaging/arch && makepkg -f )
+	echo
+	echo "Package(s):"
+	if ls packaging/arch/*.pkg.tar.* >/dev/null 2>&1; then
+		ls -1 packaging/arch/*.pkg.tar.*
+		echo "Install with: sudo pacman -U <file>"
+	else
+		echo "(none produced — check makepkg output above)"
+	fi
+	exit 0
+done
 
 # Collect the mode list (for the build step); --help is handled here, while
 # --clean / arg validation / the CMake flags are all configure.sh's job.

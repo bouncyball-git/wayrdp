@@ -1,4 +1,9 @@
 /build*/
+# makepkg artifacts (packaging/arch)
+packaging/arch/*.pkg.tar.*
+packaging/arch/*.log
+packaging/arch/pkg/
+packaging/arch/src/
 compile_commands.json
 *.o
 *.a

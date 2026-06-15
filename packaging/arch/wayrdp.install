@@ -1,0 +1,29 @@
+post_install() {
+	# The 'input' group normally exists (udev), but ensure it for /dev/uinput access.
+	getent group input >/dev/null 2>&1 || groupadd -r input
+	# Apply the udev rule + load uinput now so /dev/uinput becomes root:input 0660.
+	udevadm control --reload-rules 2>/dev/null || true
+	modprobe uinput 2>/dev/null || true
+	udevadm trigger --subsystem-match=misc --action=add 2>/dev/null || true
+
+	cat <<'MSG'
+==> wayrdp installed. Finish setup by running ONCE, as your normal user
+    (NOT with sudo):
+
+        wayrdp-setup
+
+    It adds you to the 'input' group, installs ~/.config/wayrdp/wayrdp.conf,
+    and offers to enable the per-user service. A REBOOT is required afterward
+    for the new group to take effect (a GUI log out/in does not refresh it).
+    The first connection then prompts once for screen-share consent.
+MSG
+}
+
+post_upgrade() {
+	udevadm control --reload-rules 2>/dev/null || true
+	udevadm trigger --subsystem-match=misc --action=add 2>/dev/null || true
+}
+
+post_remove() {
+	echo "==> wayrdp removed. Your 'input' group membership and ~/.config/wayrdp were kept."
+}
