@@ -128,6 +128,14 @@ static int try_backend(struct wayrdp_h264* h, const struct backend* b, int bitra
 		av_opt_set(ctx->priv_data, "preset", "p4", 0);
 		av_opt_set(ctx->priv_data, "tune", "ull", 0); /* ultra-low latency */
 		av_opt_set(ctx->priv_data, "rc", "vbr", 0);
+		/* Emit every frame immediately. Without this NVENC buffers output (reordering
+		 * delay / lookahead), so after motion stops the FINAL frame is held in the
+		 * encoder until the next input arrives — the screen's last state appears ~1s
+		 * late (whenever some incidental change flushes it). zerolatency + delay=0
+		 * force one-in-one-out, which also removes the connect warm-up frames. */
+		av_opt_set(ctx->priv_data, "zerolatency", "1", 0);
+		av_opt_set_int(ctx->priv_data, "delay", 0, 0);
+		av_opt_set_int(ctx->priv_data, "rc-lookahead", 0, 0);
 	}
 
 	if (b->vaapi && setup_vaapi(h, ctx) < 0)
