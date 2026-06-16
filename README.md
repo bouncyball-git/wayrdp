@@ -1,12 +1,12 @@
 # wayrdp
 
-A **Wayland-native, single-session RDP server** in pure C — *"wayvnc, but RDP."*
+A **Wayland-native, single-session RDP server** in pure C.
 
 `wayrdp` attaches to your **running** Wayland session, captures it via
-`xdg-desktop-portal` ScreenCast + PipeWire, encodes **AVC420 / H.264** (for
-desktop clients) or **RemoteFX Progressive** (for mobile clients), streams over
-**RDPGFX**, and injects input via `uinput`. It is **admin-only**: it shares the
-live session of the user it runs as — no headless or virtual display.
+`xdg-desktop-portal` ScreenCast + PipeWire, encodes **AVC420 / H.264** or 
+**RemoteFX Progressive**, streams over **RDPGFX**, and injects input via 
+`uinput`. It is **admin-only**: it shares the live session of the user it 
+runs as — no headless or virtual display.
 
 It is built on **libfreerdp**'s server API (`freerdp_peer` + the
 `*_server_context` channels), modelled on FreeRDP's `server/shadow`, and adds
