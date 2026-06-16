@@ -2,9 +2,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <winpr/sysinfo.h>
+
+#include <freerdp/constants.h>
 #include <freerdp/codec/audio.h>
 #include <freerdp/codec/dsp.h>
 #include <freerdp/server/rdpsnd.h>
+#include <freerdp/settings.h>
 
 #include "../log.h"
 #include "audio.h"
@@ -27,12 +31,11 @@ struct wayrdp_audio
 	wayrdp_pwaudio*      pw;
 	AUDIO_FORMAT         fmt;       /* our SOURCE PCM format (what PipeWire feeds us) */
 	UINT16               fmt_index; /* selected client format index */
-	int                  use_aac;   /* selected AAC → encode to ADTS ourselves */
-	volatile int         active;      /* a format was selected → safe to send */
-	UINT64               play_frames; /* total frames handed to the channel → monotonic play-clock */
-	/* Coalesce PipeWire's small (~5 ms) buffers into ~50 ms PCM WAVE2 PDUs (raw-PCM path).
-	 * One PDU per tiny buffer (~200/s) backlogs the client; ~20/s matches the stock path. */
-	size_t               pdu_bytes;   /* ~50 ms at the active rate */
+	int                  use_aac; /* selected AAC → encode to ADTS ourselves */
+	volatile int         active;  /* a format was selected → safe to send */
+	/* Coalesce PipeWire's small (~5 ms) buffers into short PCM WAVE2 PDUs (raw-PCM path).
+	 * One PDU per tiny buffer (~200/s) backlogs the client; a few tens/s is fine. */
+	size_t               pdu_bytes; /* ~20 ms at the active rate */
 	uint8_t              accum[16384]; /* PCM: PDU coalescing; AAC: ADTS frame scratch */
 	size_t               accum_len;
 #if WAYRDP_AUDIO_AAC
@@ -152,8 +155,6 @@ static void aac_feed(wayrdp_audio* a, const void* pcm, size_t bytes)
 			l[i] = a->aac_in[2 * i] / 32768.0f;
 			r[i] = a->aac_in[2 * i + 1] / 32768.0f;
 		}
-		a->play_frames += (UINT64)a->aac_fs;
-
 		if (avcodec_send_frame(a->aac_ctx, a->aac_frame) >= 0)
 		{
 			while (avcodec_receive_packet(a->aac_ctx, a->aac_pkt) == 0)
@@ -163,9 +164,11 @@ static void aac_feed(wayrdp_audio* a, const void* pcm, size_t bytes)
 				{
 					adts_header(a->accum, sz);
 					memcpy(a->accum + 7, a->aac_pkt->data, (size_t)sz);
-					UINT16 ts =
-					    (UINT16)((a->play_frames * 1000ULL / a->fmt.nSamplesPerSec) & 0xFFFF);
-					a->snd->SendSamples2(a->snd, a->fmt_index, a->accum, (size_t)(7 + sz), ts, ts);
+					/* Wall-clock timestamp (ms since boot), like a real Windows server, so the
+					 * client trusts the timeline and buffers tightly (→ A/V stays in sync). */
+					const UINT64 now = GetTickCount64();
+					a->snd->SendSamples2(a->snd, a->fmt_index, a->accum, (size_t)(7 + sz),
+					                     (UINT16)(now & 0xFFFF), (UINT32)now);
 				}
 				av_packet_unref(a->aac_pkt);
 			}
@@ -231,9 +234,6 @@ static void on_samples(void* user, const void* pcm, size_t bytes)
 	if (!a->active || bytes == 0)
 		return;
 
-	/* wTimeStamp / WAVE2 dwAudioTimeStamp must be a smooth monotonic play-clock (advances by
-	 * the audio duration sent), not wall-clock — jitter there makes the client reschedule. */
-
 #if WAYRDP_AUDIO_AAC
 	if (a->use_aac)
 	{
@@ -242,16 +242,19 @@ static void on_samples(void* user, const void* pcm, size_t bytes)
 	}
 #endif
 
-	/* Raw PCM: coalesce into fixed ~50 ms PDUs and send via SendSamples2 (encoded=TRUE). */
+	/* Raw PCM: coalesce into short PDUs and send via SendSamples2 (encoded=TRUE). The
+	 * wTimeStamp / WAVE2 dwAudioTimeStamp is the wall clock (ms since boot), like a real
+	 * Windows server — the client trusts that timeline and buffers tightly, keeping A/V in
+	 * sync. (A play-clock from 0 made it over-buffer → ~0.5–1 s audio lag.) */
 	if (bytes > sizeof(a->accum) - a->pdu_bytes)
 		return; /* drop a pathologically large buffer rather than overflow */
 	memcpy(a->accum + a->accum_len, pcm, bytes);
 	a->accum_len += bytes;
 	while (a->accum_len >= a->pdu_bytes)
 	{
-		a->play_frames += a->pdu_bytes / a->fmt.nBlockAlign;
-		UINT16 ts = (UINT16)((a->play_frames * 1000ULL / a->fmt.nSamplesPerSec) & 0xFFFF);
-		a->snd->SendSamples2(a->snd, a->fmt_index, a->accum, a->pdu_bytes, ts, ts);
+		const UINT64 now = GetTickCount64();
+		a->snd->SendSamples2(a->snd, a->fmt_index, a->accum, a->pdu_bytes, (UINT16)(now & 0xFFFF),
+		                     (UINT32)now);
 		a->accum_len -= a->pdu_bytes;
 		memmove(a->accum, a->accum + a->pdu_bytes, a->accum_len);
 	}
@@ -263,7 +266,7 @@ wayrdp_audio* wayrdp_audio_open(HANDLE vcm, rdpContext* rdpcontext)
 	if (!a)
 		return NULL;
 	a->fmt = pcm_fmt(WAYRDP_AUDIO_RATE); /* what PipeWire delivers + the DSP's PCM input */
-	a->pdu_bytes = (a->fmt.nSamplesPerSec / 20) * a->fmt.nBlockAlign; /* ~50 ms */
+	a->pdu_bytes = (a->fmt.nSamplesPerSec / 50) * a->fmt.nBlockAlign; /* ~20 ms */
 
 	a->snd = rdpsnd_server_context_new(vcm);
 	if (!a->snd)
@@ -273,14 +276,19 @@ wayrdp_audio* wayrdp_audio_open(HANDLE vcm, rdpContext* rdpcontext)
 		return NULL;
 	}
 
-	/* server_formats MUST be a standalone heap allocation: rdpsnd_server_context_free() calls
-	 * free() on it. Advertise AAC first (preferred) if enabled, then raw PCM as the always-
-	 * available fallback; the client picks and on_activated honours the choice. */
-	size_t maxfmt = 1;
+	/* Windows mstsc advertises AAC but won't render our AAC frames on the static rdpsnd channel
+	 * (Android and Remmina do). Offer AAC only to known non-Windows clients so mstsc cleanly
+	 * falls to PCM instead of picking AAC and going silent. Unknown OS → PCM (safe). */
+	const UINT32 client_os = freerdp_settings_get_uint32(rdpcontext->settings, FreeRDP_OsMajorType);
+	int          offer_aac = 0;
 #if WAYRDP_AUDIO_AAC
-	maxfmt = 2;
+	offer_aac = (client_os != OSMAJORTYPE_WINDOWS && client_os != OSMAJORTYPE_UNSPECIFIED);
 #endif
-	AUDIO_FORMAT* fmts = audio_formats_new(maxfmt);
+
+	/* server_formats MUST be a standalone heap allocation: rdpsnd_server_context_free() calls
+	 * free() on it. AAC first (preferred) when offered, then raw PCM as the always-available
+	 * fallback; the client picks and on_activated honours the choice. */
+	AUDIO_FORMAT* fmts = audio_formats_new(offer_aac ? 2 : 1);
 	if (!fmts)
 	{
 		rdpsnd_server_context_free(a->snd);
@@ -289,9 +297,12 @@ wayrdp_audio* wayrdp_audio_open(HANDLE vcm, rdpContext* rdpcontext)
 	}
 	size_t nfmt = 0;
 #if WAYRDP_AUDIO_AAC
-	fmts[nfmt++] = aac_fmt();
+	if (offer_aac)
+		fmts[nfmt++] = aac_fmt();
 #endif
 	fmts[nfmt++] = pcm_fmt(WAYRDP_AUDIO_RATE);
+	wlog_info("audio: client OsMajorType=0x%04X — advertising %s", client_os,
+	          offer_aac ? "AAC + PCM" : "PCM only");
 
 	a->snd->data = a;
 	a->snd->rdpcontext = rdpcontext;
