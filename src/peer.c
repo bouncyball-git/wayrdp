@@ -17,6 +17,7 @@
 #include <winpr/wtsapi.h>
 
 #include "auth.h"
+#include "audio/audio.h"
 #include "clipboard/clip.h"
 #include "gfx.h"
 #include "input/input.h"
@@ -68,6 +69,11 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 	{
 		wayrdp_auth_logout(c->owner_user);
 		c->authenticated = FALSE;
+	}
+	if (c->audio)
+	{
+		wayrdp_audio_close(c->audio);
+		c->audio = NULL;
 	}
 	if (c->clip)
 	{
@@ -673,6 +679,14 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wlog_warn("peer: clipboard bridge dropped");
 			wayrdp_clip_close(ctx->clip);
 			ctx->clip = NULL;
+		}
+
+		/* Audio output: open RDPSND + sink-monitor capture once activated. Its own
+		 * threads do the rest, so there's nothing to pump here. */
+		if (client->activated && params->audio && !ctx->audio_attempted)
+		{
+			ctx->audio_attempted = TRUE;
+			ctx->audio = wayrdp_audio_open(ctx->vcm, client->context);
 		}
 
 		/* Follow host display-resolution changes: when the live capture size no longer

@@ -23,6 +23,7 @@ typedef struct
 	wayrdp_h264_encoder          h264_encoder;      /* AVC420 backend preference */
 	wayrdp_codec_pref            codec_pref;        /* AUTO, or force ClearCodec */
 	int                          clipboard;    /* CLIPRDR clipboard redirection enabled */
+	int                          audio;        /* RDPSND audio output enabled */
 	wayrdp_capture*              capture;      /* shared live capture, NULL if unavailable */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
@@ -54,8 +55,10 @@ typedef struct
 	/* Client sent Suppress Output (minimized / lost focus): pause all graphics +
 	 * pointer sends until it allows output again, else it protocol-errors. */
 	BOOL                 output_suppressed;
-	struct wayrdp_clip*  clip;           /* CLIPRDR⇄Wayland clipboard bridge (NULL = off) */
-	BOOL                 clip_attempted; /* tried to open the clipboard bridge once */
+	struct wayrdp_clip*  clip;            /* CLIPRDR⇄Wayland clipboard bridge (NULL = off) */
+	BOOL                 clip_attempted;  /* tried to open the clipboard bridge once */
+	struct wayrdp_audio* audio;           /* RDPSND⇄PipeWire audio output (NULL = off) */
+	BOOL                 audio_attempted; /* tried to open the audio channel once */
 } wayrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */

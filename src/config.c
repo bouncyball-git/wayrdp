@@ -84,6 +84,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 	}
 	else if (strcmp(key, "clipboard") == 0)
 		cfg->clipboard = parse_bool(val);
+	else if (strcmp(key, "audio") == 0)
+		cfg->audio = parse_bool(val);
 	else if (strcmp(key, "log") == 0)
 		cfg->log_path = stash(s_log, sizeof(s_log), val);
 	else if (strcmp(key, "allow-user") == 0)

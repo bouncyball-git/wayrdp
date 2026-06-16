@@ -24,6 +24,7 @@ typedef struct
 	wayrdp_codec_pref   codec_pref;        /* AUTO, or force lossless ClearCodec */
 
 	int                 clipboard; /* CLIPRDR bidirectional clipboard redirection (default on) */
+	int                 audio;     /* RDPSND server→client audio output (default on) */
 
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;

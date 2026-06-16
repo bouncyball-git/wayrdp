@@ -99,6 +99,8 @@ add_executable(wayrdp
 	src/clipboard/clip.c
 	src/clipboard/wlclip.c
 	src/clipboard/img.c
+	src/audio/audio.c
+	src/audio/pwaudio.c
 	src/main.c
 	src/server.c
 	src/peer.c

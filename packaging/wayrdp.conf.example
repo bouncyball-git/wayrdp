@@ -44,6 +44,11 @@ codec = auto
 # set to false to disable. (Reads/writes the Wayland clipboard via ext-data-control.)
 # clipboard = true
 
+# Audio output redirection: stream the Linux session's sound to the RDP client
+# (the mix of everything playing, captured from the default sink monitor via
+# PipeWire). The RDP client must enable "remote audio playback". On by default.
+# audio = true
+
 # --- Security ---
 # Default auth is TLS + PAM (connect with your system username + password).
 #

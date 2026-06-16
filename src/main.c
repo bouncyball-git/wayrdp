@@ -609,6 +609,7 @@ int main(int argc, char** argv)
 		.reconnect_window_s = 30,
 		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
 		.clipboard = 1,       /* default: clipboard redirection on (client must enable it too) */
+		.audio = 1,           /* default: audio output on (client must enable it too) */
 		.stop = &g_stop,
 	};
 
