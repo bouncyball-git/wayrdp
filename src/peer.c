@@ -17,6 +17,7 @@
 #include <winpr/wtsapi.h>
 
 #include "auth.h"
+#include "clipboard/clip.h"
 #include "gfx.h"
 #include "input/input.h"
 #include "input/pointer.h"
@@ -67,6 +68,11 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 	{
 		wayrdp_auth_logout(c->owner_user);
 		c->authenticated = FALSE;
+	}
+	if (c->clip)
+	{
+		wayrdp_clip_close(c->clip);
+		c->clip = NULL;
 	}
 	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
@@ -596,8 +602,8 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 
 	while (!*params->stop)
 	{
-		HANDLE handles[32];
-		DWORD  count = client->GetEventHandles(client, handles, ARRAYSIZE(handles) - 2);
+		HANDLE handles[40];
+		DWORD  count = client->GetEventHandles(client, handles, ARRAYSIZE(handles) - 8);
 		if (count == 0)
 		{
 			wlog_error("peer: GetEventHandles failed");
@@ -606,6 +612,9 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		handles[count++] = WTSVirtualChannelManagerGetEventHandle(ctx->vcm);
 		if (ctx->gfx_opened)
 			handles[count++] = rdpgfx_server_get_event_handle(ctx->gfx);
+		if (ctx->clip)
+			count += (DWORD)wayrdp_clip_get_handles(ctx->clip, handles + count,
+			                                        (int)(ARRAYSIZE(handles) - count));
 
 		const DWORD wait_ms = ctx->session ? WAYRDP_FRAME_POLL_MS : WAYRDP_PEER_POLL_MS;
 		DWORD       status = WaitForMultipleObjects(count, handles, FALSE, wait_ms);
@@ -650,6 +659,20 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 					break;
 				}
 			}
+		}
+
+		/* Bring up the clipboard bridge once activated — the static CLIPRDR channel is
+		 * joined by then. Attempt once; absence (client didn't offer it) is non-fatal. */
+		if (client->activated && params->clipboard && !ctx->clip_attempted)
+		{
+			ctx->clip_attempted = TRUE;
+			ctx->clip = wayrdp_clip_open(ctx->vcm, client->context);
+		}
+		if (ctx->clip && wayrdp_clip_pump(ctx->clip) < 0)
+		{
+			wlog_warn("peer: clipboard bridge dropped");
+			wayrdp_clip_close(ctx->clip);
+			ctx->clip = NULL;
 		}
 
 		/* Follow host display-resolution changes: when the live capture size no longer

@@ -113,6 +113,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
 	g_params.h264_encoder = cfg->h264_encoder;
 	g_params.codec_pref = cfg->codec_pref;
+	g_params.clipboard = cfg->clipboard;
 	g_params.stop = cfg->stop;
 
 	const wayrdp_auth_config auth_cfg = {

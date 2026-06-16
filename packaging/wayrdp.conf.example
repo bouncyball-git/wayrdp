@@ -38,6 +38,12 @@ codec = auto
 # Shorthand for codec=no-avc:
 # no-avc = true
 
+# --- Redirections ---
+# Clipboard sharing (text + images) between the client and the Linux session, both
+# directions. The RDP client must also enable clipboard redirection. On by default;
+# set to false to disable. (Reads/writes the Wayland clipboard via ext-data-control.)
+# clipboard = true
+
 # --- Security ---
 # Default auth is TLS + PAM (connect with your system username + password).
 #

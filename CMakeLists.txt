@@ -73,7 +73,32 @@ pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 # H.264/AVC420 encoder (NVENC/VAAPI/x264) via libavcodec directly.
 pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
 
+# Clipboard: ext-data-control Wayland protocol (read/write the kwin clipboard with
+# no window). Generate the client glue from the system protocol XML at build time.
+pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+pkg_check_modules(WAYLAND_PROTOCOLS QUIET wayland-protocols)
+if(WAYLAND_PROTOCOLS_FOUND)
+	pkg_get_variable(WP_DIR wayland-protocols pkgdatadir)
+else()
+	set(WP_DIR /usr/share/wayland-protocols)
+endif()
+set(EXTDC_XML ${WP_DIR}/staging/ext-data-control/ext-data-control-v1.xml)
+set(EXTDC_HDR ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-client-protocol.h)
+set(EXTDC_SRC ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-protocol.c)
+add_custom_command(OUTPUT ${EXTDC_HDR}
+	COMMAND ${WAYLAND_SCANNER} client-header ${EXTDC_XML} ${EXTDC_HDR}
+	DEPENDS ${EXTDC_XML} VERBATIM)
+add_custom_command(OUTPUT ${EXTDC_SRC}
+	COMMAND ${WAYLAND_SCANNER} private-code ${EXTDC_XML} ${EXTDC_SRC}
+	DEPENDS ${EXTDC_XML} VERBATIM)
+
 add_executable(wayrdp
+	${EXTDC_HDR}
+	${EXTDC_SRC}
+	src/clipboard/clip.c
+	src/clipboard/wlclip.c
+	src/clipboard/img.c
 	src/main.c
 	src/server.c
 	src/peer.c
@@ -97,9 +122,9 @@ find_library(PAM_LIBRARY pam REQUIRED)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
-target_include_directories(wayrdp PRIVATE src)
+target_include_directories(wayrdp PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfig::SDBUS
-	PkgConfig::AVCODEC ${PAM_LIBRARY} Threads::Threads)
+	PkgConfig::AVCODEC PkgConfig::WAYLAND ${PAM_LIBRARY} Threads::Threads)
 # SPA's POD macros type-pun; PipeWire builds with this and so must we.
 target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
 

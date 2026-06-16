@@ -608,6 +608,7 @@ int main(int argc, char** argv)
 		.pam_service = "wayrdp",
 		.reconnect_window_s = 30,
 		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
+		.clipboard = 1,       /* default: clipboard redirection on (client must enable it too) */
 		.stop = &g_stop,
 	};
 

@@ -82,6 +82,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		if (parse_bool(val))
 			cfg->codec_pref = WAYRDP_CODEC_PREF_NO_AVC;
 	}
+	else if (strcmp(key, "clipboard") == 0)
+		cfg->clipboard = parse_bool(val);
 	else if (strcmp(key, "log") == 0)
 		cfg->log_path = stash(s_log, sizeof(s_log), val);
 	else if (strcmp(key, "allow-user") == 0)

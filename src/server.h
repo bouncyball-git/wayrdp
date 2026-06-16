@@ -23,6 +23,8 @@ typedef struct
 	wayrdp_h264_encoder h264_encoder;      /* AVC420 backend (auto/nvenc/vaapi/x264) */
 	wayrdp_codec_pref   codec_pref;        /* AUTO, or force lossless ClearCodec */
 
+	int                 clipboard; /* CLIPRDR bidirectional clipboard redirection (default on) */
+
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } wayrdp_server_config;
 
