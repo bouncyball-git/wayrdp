@@ -34,45 +34,6 @@ struct wayrdp_portal
 	char    session[512]; /* session_handle path */
 };
 
-/* ----- restore-token persistence ----- */
-
-static char* read_token(const char* path)
-{
-	if (!path)
-		return NULL;
-	FILE* f = fopen(path, "re");
-	if (!f)
-		return NULL;
-	char* line = NULL;
-	size_t n = 0;
-	ssize_t len = getline(&line, &n, f);
-	fclose(f);
-	if (len <= 0)
-	{
-		free(line);
-		return NULL;
-	}
-	while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-		line[--len] = '\0';
-	if (line[0] == '\0')
-	{
-		free(line);
-		return NULL;
-	}
-	return line;
-}
-
-static void write_token(const char* path, const char* tok)
-{
-	if (!path || !tok)
-		return;
-	FILE* f = fopen(path, "we");
-	if (!f)
-		return;
-	fputs(tok, f);
-	fclose(f);
-}
-
 /* ----- Request/Response plumbing ----- */
 
 struct response
