@@ -16,6 +16,16 @@
 #define SOURCE_MONITOR  1u /* ScreenCast source type: monitor */
 #define PERSIST_PERMANENT 2u /* persist mode: persistent (restore token) */
 
+/* Portal Response wait budgets. CreateSession/SelectSources are quick, no-UI calls.
+ * Start is where the backend may show the "select what to share" picker: with a saved
+ * token we expect a SILENT restore (sub-second), so a short budget — if it elapses the
+ * token was rejected (e.g. the saved monitor is gone) and a picker is up that nobody
+ * can answer on a headless box, so fail fast instead of hanging. With no token it's a
+ * genuine first-consent prompt, so wait for the human. */
+#define PORTAL_OP_TIMEOUT_MS      15000u
+#define PORTAL_RESTORE_TIMEOUT_MS 10000u
+#define PORTAL_CONSENT_TIMEOUT_MS 120000u
+
 struct wayrdp_portal
 {
 	sd_bus* bus;
@@ -113,8 +123,10 @@ static int append_b(sd_bus_message* m, const char* key, int val)
 /* Send `call` (which returns the Request handle path), then pump the bus until
  * the matching Response signal arrives. On success *results holds the a{sv}
  * (caller unrefs). Returns 0 on portal response code 0, <0 otherwise. */
+/* Returns 0 on success, -2 if no Response arrived within timeout_ms, -1 on any other
+ * error (bus failure, or the request ended with a non-zero/cancelled code). */
 static int await_request(struct wayrdp_portal* p, const char* token, sd_bus_message* call,
-                         sd_bus_message** results)
+                         sd_bus_message** results, unsigned timeout_ms)
 {
 	int           rc = -1;
 	sd_bus_slot*  slot = NULL;
@@ -140,8 +152,8 @@ static int await_request(struct wayrdp_portal* p, const char* token, sd_bus_mess
 		goto out;
 	}
 
-	/* Pump until the Response signal fires (first run waits on a human). */
-	for (int waited_ms = 0; !resp.done && waited_ms < 120000;)
+	/* Pump until the Response signal fires (a first-consent run waits on a human). */
+	for (unsigned waited_ms = 0; !resp.done && waited_ms < timeout_ms;)
 	{
 		r = sd_bus_process(p->bus, NULL);
 		if (r < 0)
@@ -162,7 +174,8 @@ static int await_request(struct wayrdp_portal* p, const char* token, sd_bus_mess
 
 	if (!resp.done)
 	{
-		wlog_error("portal: timed out waiting for Response");
+		wlog_error("portal: timed out waiting for Response (%ums)", timeout_ms);
+		rc = -2;
 		goto out;
 	}
 	if (resp.code != 0)
@@ -329,7 +342,7 @@ static int do_create_session(struct wayrdp_portal* p)
 	sd_bus_message_close_container(call);
 
 	sd_bus_message* res = NULL;
-	int             rc = await_request(p, token, call, &res);
+	int             rc = await_request(p, token, call, &res, PORTAL_OP_TIMEOUT_MS);
 	sd_bus_message_unref(call);
 	if (rc < 0)
 		return -1;
@@ -366,7 +379,7 @@ static int do_select_sources(struct wayrdp_portal* p, unsigned cursor_mode, cons
 	sd_bus_message_close_container(call);
 
 	sd_bus_message* res = NULL;
-	int             rc = await_request(p, token, call, &res);
+	int             rc = await_request(p, token, call, &res, PORTAL_OP_TIMEOUT_MS);
 	sd_bus_message_unref(call);
 	if (rc < 0)
 		return -1;
@@ -374,7 +387,8 @@ static int do_select_sources(struct wayrdp_portal* p, unsigned cursor_mode, cons
 	return 0;
 }
 
-static int do_start(struct wayrdp_portal* p, const char* token_path, wayrdp_portal_stream* out)
+static int do_start(struct wayrdp_portal* p, const char* token_path, int have_token,
+                    wayrdp_portal_stream* out)
 {
 	char token[32];
 	next_token(p, token, sizeof(token));
@@ -388,9 +402,24 @@ static int do_start(struct wayrdp_portal* p, const char* token_path, wayrdp_port
 	append_s(call, "handle_token", token);
 	sd_bus_message_close_container(call);
 
+	/* With a saved token expect a silent restore (short budget); without one this is a
+	 * genuine first-consent prompt, so allow the human time to pick a monitor. */
 	sd_bus_message* res = NULL;
-	int             rc = await_request(p, token, call, &res);
+	int             rc = await_request(p, token, call, &res,
+	                                   have_token ? PORTAL_RESTORE_TIMEOUT_MS : PORTAL_CONSENT_TIMEOUT_MS);
 	sd_bus_message_unref(call);
+	if (rc == -2 && have_token)
+	{
+		/* The saved token wasn't honoured (the captured monitor is gone — e.g. all
+		 * displays powered off), so the portal raised the interactive picker, which
+		 * nobody can answer headlessly. Fail fast with an actionable message instead
+		 * of blocking. */
+		wlog_error("portal: saved screen-share could not be restored and the interactive monitor "
+		           "picker can't be answered (headless / displays off). Capture aborted — provide "
+		           "an always-present output (a dummy/EDID plug or forced connector) and re-pick it "
+		           "with 'wayrdp --reset-consent'.");
+		return -1;
+	}
 	if (rc < 0)
 		return -1;
 
@@ -510,7 +539,7 @@ wayrdp_portal* wayrdp_portal_open(const char* token_path, unsigned cursor_mode,
 		goto fail_tok;
 	if (do_select_sources(p, cursor_mode, restore_tok) < 0)
 		goto fail_tok;
-	if (do_start(p, token_path, out) < 0)
+	if (do_start(p, token_path, restore_tok != NULL, out) < 0)
 		goto fail_tok;
 	if (do_open_pw_remote(p, &out->fd) < 0)
 		goto fail_tok;

@@ -25,7 +25,8 @@ typedef struct
 	wayrdp_codec_pref            codec_pref;        /* AUTO, or force ClearCodec */
 	int                          clipboard;    /* CLIPRDR clipboard redirection enabled */
 	int                          audio;        /* RDPSND audio output enabled */
-	wayrdp_capture*              capture;      /* shared live capture, NULL if unavailable */
+	wayrdp_capture*              capture;      /* shared live capture, NULL until opened */
+	volatile int                 capture_failed; /* background capture open failed (no display) */
 	const volatile sig_atomic_t* stop;
 } wayrdp_peer_params;
 
@@ -56,6 +57,8 @@ typedef struct
 	/* Client sent Suppress Output (minimized / lost focus): pause all graphics +
 	 * pointer sends until it allows output again, else it protocol-errors. */
 	BOOL                 output_suppressed;
+	BOOL                 notice_shown;    /* a status notice is currently painted (no capture) */
+	int                  notice_kind;     /* which notice: 0 none, 1 connecting, 2 no-display */
 	struct wayrdp_clip*  clip;            /* CLIPRDR⇄Wayland clipboard bridge (NULL = off) */
 	BOOL                 clip_attempted;  /* tried to open the clipboard bridge once */
 	struct wayrdp_audio* audio;           /* RDPSND⇄PipeWire audio output (NULL = off) */

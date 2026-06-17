@@ -106,6 +106,7 @@ add_executable(wayrdp
 	src/peer.c
 	src/gfx.c
 	src/session.c
+	src/notice.c
 	src/auth.c
 	src/config.c
 	src/capture/capture.c

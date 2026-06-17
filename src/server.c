@@ -1,3 +1,4 @@
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -31,19 +32,30 @@
  * outlives detached peer threads after wayrdp_server_run() returns. */
 static wayrdp_peer_params g_params;
 
-/* Capture lifecycle (registered as auth claim/release hooks; both run under the
- * single-owner auth lock so they can't race another claim).
+/* Capture lifecycle (registered as auth claim/release hooks).
  *
- * On disconnect we PAUSE the capture — instantly freeing frames/encode/GPU — and
- * stamp g_cap_paused_at_ms. A reconnect within capture-idle-timeout just RESUMEs the
- * paused stream (no ~1s portal re-open). If the timeout elapses with no client, the
- * accept loop (maybe_tear_down_idle_capture) fully CLOSES the portal session, which
- * is the only thing that clears KDE's "screen sharing active" indicator. The capture
- * is opened lazily on the first connect, so an idle server before any connection
- * holds nothing. g_params.capture and g_cap_paused_at_ms are guarded by g_cap_mu
- * (the accept-loop teardown runs on a different thread than these hooks). */
+ * The portal open is slow (~1s, and slow-to-FAIL — up to tens of seconds — when no
+ * display is available), so it must NEVER run on the connect path: blocking the RDP
+ * handshake there means the client drops before the GFX surface comes up. Instead the
+ * claim hook kicks off the open in a BACKGROUND thread and returns immediately; the
+ * GFX pipeline reaches caps_ready fast, and the peer loop then shows either the stream
+ * (capture succeeds) or a "no display" notice (capture fails) — see peer.c.
+ *
+ * A reconnect within capture-idle-timeout finds the capture still open (paused) and
+ * just RESUMEs it (instant). On disconnect we PAUSE (frees frames/encode/GPU); after
+ * the timeout idle the accept loop CLOSES the portal session, which is the only thing
+ * that clears KDE's "sharing active" indicator. All shared state is under g_cap_mu. */
 static pthread_mutex_t g_cap_mu = PTHREAD_MUTEX_INITIALIZER;
 static long            g_cap_paused_at_ms; /* monotonic ms when capture went idle; 0 = in use */
+enum
+{
+	CAP_IDLE,    /* nothing open */
+	CAP_OPENING, /* background open in flight */
+	CAP_OPEN,    /* g_params.capture valid */
+	CAP_FAILED,  /* last open attempt failed (no display) */
+};
+static int g_cap_state = CAP_IDLE;
+static int g_cap_wanted; /* a client is connected and wants the capture */
 
 static long mono_ms(void)
 {
@@ -52,47 +64,130 @@ static long mono_ms(void)
 	return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static void on_session_claim(void* ud)
+/* Fast pre-check: is any display connected? Scans the kernel's DRM connector status
+ * (/sys/class/drm/<card>-<connector>/status). When every monitor is powered off the
+ * connectors read "disconnected", so the portal open would only fail slowly — we skip
+ * it and show the notice at once. A forced/virtual connector or a dummy plug reads
+ * "connected", so those still proceed. Returns 1 if at least one connector is
+ * connected (or if we can't tell — never block capture on a probe failure). */
+static int any_display_connected(void)
 {
-	wayrdp_peer_params* p = (wayrdp_peer_params*)ud;
+	DIR* d = opendir("/sys/class/drm");
+	if (!d)
+		return 1; /* can't probe → assume a display and let the portal decide */
+
+	int            found = 0, connected = 0;
+	struct dirent* e;
+	while ((e = readdir(d)) != NULL)
+	{
+		char path[300];
+		snprintf(path, sizeof(path), "/sys/class/drm/%s/status", e->d_name);
+		FILE* f = fopen(path, "r"); /* only real connectors have a status file */
+		if (!f)
+			continue;
+		char buf[32] = { 0 };
+		if (fgets(buf, sizeof(buf), f))
+		{
+			found = 1;
+			if (strncmp(buf, "connected", 9) == 0) /* not "disconnected" */
+				connected = 1;
+		}
+		fclose(f);
+		if (connected)
+			break;
+	}
+	closedir(d);
+	return found ? connected : 1;
+}
+
+/* Background: open the (slow) portal capture, then publish the result. */
+static void* capture_open_thread(void* arg)
+{
+	wayrdp_peer_params* p = (wayrdp_peer_params*)arg;
+
+	/* Skip the slow portal open when no display is connected — show the notice now. */
+	wayrdp_capture* cap = NULL;
+	if (any_display_connected())
+		cap = wayrdp_capture_open(p->token_path);
+	else
+		wlog_warn("no display connected (all monitors off?) — skipping portal open");
 
 	pthread_mutex_lock(&g_cap_mu);
-	g_cap_paused_at_ms = 0; /* client present — cancel any pending idle teardown */
-	bool have = p->capture != NULL;
-	if (have)
-		wayrdp_capture_set_active(p->capture, 1); /* resume — instant, no portal cost */
-	pthread_mutex_unlock(&g_cap_mu);
-
-	if (have)
-	{
-		wlog_info("capture resumed for connecting client");
-		return;
-	}
-
-	/* Cold open (first connect, or after an idle teardown). ~1s; done outside g_cap_mu
-	 * so the accept loop isn't blocked. Safe: paused_at is 0 (no teardown will fire)
-	 * and the single-owner lock means no other claim can interleave. */
-	wlog_info("opening Wayland capture (client connecting)...");
-	wayrdp_capture* cap = wayrdp_capture_open(p->token_path);
 	if (!cap)
 	{
-		wlog_warn("capture unavailable — client will see a black screen");
-		return;
+		g_cap_state = CAP_FAILED;
+		p->capture_failed = 1; /* peer loop paints the "no display" notice */
+		pthread_mutex_unlock(&g_cap_mu);
+		wlog_warn("capture unavailable (no display?) — client will get a notice, not black");
+		return NULL;
 	}
-	pthread_mutex_lock(&g_cap_mu);
 	p->capture = cap;
+	g_cap_state = CAP_OPEN;
+	p->capture_failed = 0;
+	/* If the client gave up while we were opening, park the just-opened capture so it
+	 * isn't left actively recording with nobody connected (idle teardown then closes). */
+	if (!g_cap_wanted)
+	{
+		wayrdp_capture_set_active(cap, 0);
+		g_cap_paused_at_ms = mono_ms();
+	}
 	pthread_mutex_unlock(&g_cap_mu);
 
 	wayrdp_capture_info ci;
 	wayrdp_capture_info_get(cap, &ci);
-	wlog_info("capture %dx%d at (%d,%d) logical %dx%d", ci.width, ci.height, ci.origin_x,
+	wlog_info("capture opened: %dx%d at (%d,%d) logical %dx%d", ci.width, ci.height, ci.origin_x,
 	          ci.origin_y, ci.log_w, ci.log_h);
+	return NULL;
+}
+
+static void on_session_claim(void* ud)
+{
+	wayrdp_peer_params* p = (wayrdp_peer_params*)ud;
+	pthread_t           th;
+	int                 spawn = 0;
+
+	pthread_mutex_lock(&g_cap_mu);
+	g_cap_wanted = 1;
+	g_cap_paused_at_ms = 0; /* cancel any pending idle teardown */
+	p->capture_failed = 0;  /* re-arm: a fresh attempt may succeed */
+	if (p->capture)
+	{
+		wayrdp_capture_set_active(p->capture, 1); /* resume — instant, no portal cost */
+		g_cap_state = CAP_OPEN;
+		pthread_mutex_unlock(&g_cap_mu);
+		wlog_info("capture resumed for connecting client");
+		return;
+	}
+	if (g_cap_state != CAP_OPENING)
+	{
+		g_cap_state = CAP_OPENING;
+		spawn = 1;
+	}
+	pthread_mutex_unlock(&g_cap_mu);
+
+	if (!spawn)
+		return;
+
+	if (pthread_create(&th, NULL, capture_open_thread, p) == 0)
+	{
+		pthread_detach(th);
+		wlog_info("opening Wayland capture in background (connect not blocked)...");
+	}
+	else
+	{
+		pthread_mutex_lock(&g_cap_mu);
+		g_cap_state = CAP_FAILED;
+		p->capture_failed = 1;
+		pthread_mutex_unlock(&g_cap_mu);
+		wlog_error("capture: could not start background open thread");
+	}
 }
 
 static void on_session_release(void* ud)
 {
 	wayrdp_peer_params* p = (wayrdp_peer_params*)ud;
 	pthread_mutex_lock(&g_cap_mu);
+	g_cap_wanted = 0;
 	if (p->capture)
 	{
 		wayrdp_capture_set_active(p->capture, 0); /* pause — frees frames/encode/GPU at once */
@@ -113,6 +208,7 @@ static void maybe_tear_down_idle_capture(int idle_timeout_s)
 	{
 		wayrdp_capture_close(g_params.capture);
 		g_params.capture = NULL;
+		g_cap_state = CAP_IDLE;
 		g_cap_paused_at_ms = 0;
 		wlog_info("capture released — idle %ds, screencast torn down (KDE indicator clears)",
 		          idle_timeout_s);

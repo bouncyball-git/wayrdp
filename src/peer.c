@@ -23,6 +23,7 @@
 #include "input/input.h"
 #include "input/pointer.h"
 #include "log.h"
+#include "notice.h"
 #include "peer.h"
 #include "session.h"
 
@@ -209,6 +210,8 @@ static BOOL peer_suppress_output(rdpContext* context, BYTE allow, const RECTANGL
 	ctx->output_suppressed = (allow == 0);
 	if (allow && ctx->session)
 		wayrdp_session_request_full(ctx->session); /* repaint cleanly on resume */
+	if (allow && !ctx->session)
+		ctx->notice_shown = FALSE; /* no capture → repaint the "no display" notice on resume */
 	wlog_info("peer: client %s display output", allow ? "resumed" : "suppressed");
 	return TRUE;
 }
@@ -220,7 +223,12 @@ static BOOL peer_suppress_output(rdpContext* context, BYTE allow, const RECTANGL
 static BOOL peer_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_16* areas)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context;
-	if (!ctx->session || !areas || count == 0)
+	if (!ctx->session)
+	{
+		ctx->notice_shown = FALSE; /* no capture → repaint the "no display" notice next loop */
+		return TRUE;
+	}
+	if (!areas || count == 0)
 		return TRUE;
 
 	wayrdp_rect rects[64];
@@ -719,6 +727,29 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wayrdp_capture_info_get(params->capture, &cinfo);
 			wayrdp_pointer_geometry(&cinfo, &geom);
 			ctx->input = wayrdp_input_open(&geom);
+		}
+		/* No capture (yet): paint a status notice so the client sees what's happening
+		 * instead of a blank surface. Two stages: while the background open is in flight
+		 * show "connecting", and if it fails show "no display". The capture appearing
+		 * (success) skips this block — the session-start / resize-follow path takes over.
+		 * notice_shown is cleared on resume / RefreshRect so it repaints. */
+		if (ctx->caps_ready && !ctx->session && !params->capture && !ctx->output_suppressed)
+		{
+			int want = params->capture_failed ? 2 : 1; /* 2 = no-display, 1 = connecting */
+			if (!ctx->notice_shown || ctx->notice_kind != want)
+			{
+				rdpSettings* settings = client->context->settings;
+				int          nw = (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+				int          nh = (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+				const char*  l1 = want == 2 ? "NO DISPLAY AVAILABLE" : "CONNECTING TO DISPLAY";
+				const char*  l2 = want == 2 ? "CHECK THE SERVER DISPLAY" : "PLEASE WAIT";
+				if (wayrdp_notice_show(ctx->gfx, ctx->surface_id, nw, nh, ctx->codec,
+				                       ctx->h264_encoder, params->h264_bitrate_kbps, l1, l2) == 0)
+				{
+					ctx->notice_shown = TRUE;
+					ctx->notice_kind = want;
+				}
+			}
 		}
 		/* While the client suppressed output (minimized / lost focus), send nothing —
 		 * graphics or pointer — or it aborts with a protocol error. */
