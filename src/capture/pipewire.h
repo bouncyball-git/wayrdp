@@ -43,6 +43,11 @@ void wayrdp_pw_redeliver(wayrdp_pw* p);
 void wayrdp_pw_cursor(wayrdp_pw* p, wayrdp_cursor_state* out);
 int  wayrdp_pw_cursor_shape(wayrdp_pw* p, uint8_t* dst, int dst_cap);
 
+/* Pause (active=0) or resume (active=1) frame production. While paused the
+ * compositor stops feeding the node and drops the recording indicator; resume is
+ * immediate since the negotiated format is retained. */
+void wayrdp_pw_set_active(wayrdp_pw* p, int active);
+
 void wayrdp_pw_close(wayrdp_pw* p);
 
 #endif /* WAYRDP_PIPEWIRE_H */

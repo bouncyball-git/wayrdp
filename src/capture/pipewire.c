@@ -600,6 +600,19 @@ int wayrdp_pw_damage(struct wayrdp_pw* c, wayrdp_rect* out, int max, int* full)
 	return n;
 }
 
+void wayrdp_pw_set_active(struct wayrdp_pw* c, int active)
+{
+	if (!c || !c->stream)
+		return;
+	/* Pause/resume frame production at the source. While inactive the compositor
+	 * stops feeding the node — no frames, no encode, no GPU — and KWin drops the
+	 * screencast's "recording" indicator and idle inhibit. Resume is immediate (the
+	 * format stays negotiated), so a reconnect doesn't pay the portal-restore cost. */
+	pw_thread_loop_lock(c->loop);
+	pw_stream_set_active(c->stream, active ? true : false);
+	pw_thread_loop_unlock(c->loop);
+}
+
 void wayrdp_pw_close(struct wayrdp_pw* c)
 {
 	if (!c)

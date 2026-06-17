@@ -1,4 +1,11 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <freerdp/channels/channels.h> /* FreeRDP_InitWtsApi */
@@ -23,6 +30,139 @@
 /* Process-lifetime parameters shared with every peer thread. Static so it
  * outlives detached peer threads after wayrdp_server_run() returns. */
 static wayrdp_peer_params g_params;
+
+/* Capture lifecycle (registered as auth claim/release hooks; both run under the
+ * single-owner auth lock so they can't race another claim).
+ *
+ * On disconnect we PAUSE the capture — instantly freeing frames/encode/GPU — and
+ * stamp g_cap_paused_at_ms. A reconnect within capture-idle-timeout just RESUMEs the
+ * paused stream (no ~1s portal re-open). If the timeout elapses with no client, the
+ * accept loop (maybe_tear_down_idle_capture) fully CLOSES the portal session, which
+ * is the only thing that clears KDE's "screen sharing active" indicator. The capture
+ * is opened lazily on the first connect, so an idle server before any connection
+ * holds nothing. g_params.capture and g_cap_paused_at_ms are guarded by g_cap_mu
+ * (the accept-loop teardown runs on a different thread than these hooks). */
+static pthread_mutex_t g_cap_mu = PTHREAD_MUTEX_INITIALIZER;
+static long            g_cap_paused_at_ms; /* monotonic ms when capture went idle; 0 = in use */
+
+static long mono_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void on_session_claim(void* ud)
+{
+	wayrdp_peer_params* p = (wayrdp_peer_params*)ud;
+
+	pthread_mutex_lock(&g_cap_mu);
+	g_cap_paused_at_ms = 0; /* client present — cancel any pending idle teardown */
+	bool have = p->capture != NULL;
+	if (have)
+		wayrdp_capture_set_active(p->capture, 1); /* resume — instant, no portal cost */
+	pthread_mutex_unlock(&g_cap_mu);
+
+	if (have)
+	{
+		wlog_info("capture resumed for connecting client");
+		return;
+	}
+
+	/* Cold open (first connect, or after an idle teardown). ~1s; done outside g_cap_mu
+	 * so the accept loop isn't blocked. Safe: paused_at is 0 (no teardown will fire)
+	 * and the single-owner lock means no other claim can interleave. */
+	wlog_info("opening Wayland capture (client connecting)...");
+	wayrdp_capture* cap = wayrdp_capture_open(p->token_path);
+	if (!cap)
+	{
+		wlog_warn("capture unavailable — client will see a black screen");
+		return;
+	}
+	pthread_mutex_lock(&g_cap_mu);
+	p->capture = cap;
+	pthread_mutex_unlock(&g_cap_mu);
+
+	wayrdp_capture_info ci;
+	wayrdp_capture_info_get(cap, &ci);
+	wlog_info("capture %dx%d at (%d,%d) logical %dx%d", ci.width, ci.height, ci.origin_x,
+	          ci.origin_y, ci.log_w, ci.log_h);
+}
+
+static void on_session_release(void* ud)
+{
+	wayrdp_peer_params* p = (wayrdp_peer_params*)ud;
+	pthread_mutex_lock(&g_cap_mu);
+	if (p->capture)
+	{
+		wayrdp_capture_set_active(p->capture, 0); /* pause — frees frames/encode/GPU at once */
+		g_cap_paused_at_ms = mono_ms();           /* start the idle-teardown countdown */
+	}
+	pthread_mutex_unlock(&g_cap_mu);
+	wlog_info("capture paused — no client connected, idle resources freed");
+}
+
+/* Called from the accept loop. Once the capture has been idle (paused) longer than
+ * capture-idle-timeout, fully close the portal session so KDE stops reporting active
+ * screen sharing. Reconnect after this pays a ~1s cold re-open (see on_session_claim). */
+static void maybe_tear_down_idle_capture(int idle_timeout_s)
+{
+	pthread_mutex_lock(&g_cap_mu);
+	if (g_params.capture && g_cap_paused_at_ms != 0 &&
+	    mono_ms() - g_cap_paused_at_ms >= (long)idle_timeout_s * 1000)
+	{
+		wayrdp_capture_close(g_params.capture);
+		g_params.capture = NULL;
+		g_cap_paused_at_ms = 0;
+		wlog_info("capture released — idle %ds, screencast torn down (KDE indicator clears)",
+		          idle_timeout_s);
+	}
+	pthread_mutex_unlock(&g_cap_mu);
+}
+
+/* Single-instance guard. Held for the process lifetime so a second wayrdp can't
+ * start — and, because it is taken BEFORE the capture is opened, a duplicate exits
+ * without ever activating a second portal screencast or fighting over port 3389.
+ * flock auto-releases when the process dies, so there is no stale-lock problem.
+ * Returns the held fd (kept open for the lifetime; never closed), or -1 if another
+ * instance already holds it or on error. */
+static int g_lock_fd = -1;
+
+static int acquire_single_instance_lock(void)
+{
+	char        path[256];
+	const char* rt = getenv("XDG_RUNTIME_DIR");
+	if (rt && *rt)
+		snprintf(path, sizeof(path), "%s/wayrdp.lock", rt);
+	else
+		snprintf(path, sizeof(path), "/tmp/wayrdp-%u.lock", (unsigned)getuid());
+
+	int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (fd < 0)
+	{
+		wlog_error("single-instance: cannot open lock %s (%s)", path, strerror(errno));
+		return -1;
+	}
+	if (flock(fd, LOCK_EX | LOCK_NB) < 0)
+	{
+		if (errno == EWOULDBLOCK)
+			wlog_error("another wayrdp instance is already running (lock held: %s) — exiting", path);
+		else
+			wlog_error("single-instance: flock %s failed (%s)", path, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	/* Record our PID for anyone inspecting the lock file (best-effort). */
+	if (ftruncate(fd, 0) == 0)
+	{
+		char    buf[32];
+		int     n = snprintf(buf, sizeof(buf), "%d\n", (int)getpid());
+		ssize_t wr = n > 0 ? write(fd, buf, (size_t)n) : 0;
+		(void)wr; /* PID record is diagnostic only */
+	}
+	wlog_info("single-instance lock acquired: %s", path);
+	return fd;
+}
 
 /* Generate a self-signed dev certificate (wayrdp.crt/.key) under `dir` if not
  * already present. Mirrors FreeRDP shadow's makecert usage. The returned paths
@@ -79,6 +219,11 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	char*             key = NULL;
 	freerdp_listener* listener = NULL;
 
+	/* Refuse to start a second instance — before opening any capture/screencast. */
+	g_lock_fd = acquire_single_instance_lock();
+	if (g_lock_fd < 0)
+		return -1;
+
 	if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
 	{
 		wlog_error("winpr_InitializeSSL failed");
@@ -109,6 +254,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 
 	g_params.cert_file = cert;
 	g_params.key_file = key;
+	g_params.token_path = cfg->token_path;
 	g_params.ntlm_sam = cfg->ntlm_sam;
 	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
 	g_params.h264_encoder = cfg->h264_encoder;
@@ -125,6 +271,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 		.logout_on_release = cfg->logout_on_release != 0,
 	};
 	wayrdp_auth_init(&auth_cfg);
+	wayrdp_auth_set_session_hooks(on_session_claim, on_session_release, &g_params);
 	const bool nla = cfg->ntlm_sam && access(cfg->ntlm_sam, R_OK) == 0;
 	if (cfg->ntlm_sam)
 		wlog_info("auth: NLA SAM '%s' — %s", cfg->ntlm_sam,
@@ -135,32 +282,11 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	          cfg->logout_on_release ? "terminate-user"
 	                                 : (cfg->lock_on_release ? "lock-session" : "keep"));
 
-	/* Open the live capture up front so we know the desktop dimensions before any
-	 * client connects (and force every client to that size). Non-fatal: without
-	 * it the server still runs, clients just see a black screen. */
-	wlog_info("opening Wayland capture...");
-	g_params.capture = wayrdp_capture_open(cfg->token_path);
-	if (!g_params.capture)
-		wlog_warn("capture unavailable — clients will see a black screen");
-	else
-	{
-		wayrdp_capture_info ci;
-		wayrdp_capture_info_get(g_params.capture, &ci);
-		if (cfg->codec_pref == WAYRDP_CODEC_PREF_CLEAR)
-			wlog_info("encode: ClearCodec (lossless) forced at %dx%d", ci.width, ci.height);
-		else if (cfg->codec_pref == WAYRDP_CODEC_PREF_NO_AVC)
-			wlog_info("encode: RemoteFX Progressive forced (AVC/H.264 excluded) at %dx%d", ci.width,
-			          ci.height);
-		else
-		{
-			bool avc = wayrdp_h264_available(ci.width, ci.height, cfg->h264_encoder);
-			wlog_info("encode: AVC420/H.264 %s at %dx%d; RemoteFX Progressive available",
-			          avc ? "available" : "unavailable (Progressive only)", ci.width, ci.height);
-			/* Pay the HW encoder's lazy first-encode init now (off the connect path). */
-			if (avc)
-				wayrdp_h264_prewarm(ci.width, ci.height, cfg->h264_encoder);
-		}
-	}
+	/* The capture (screencast) is opened lazily on the first client connect, paused on
+	 * disconnect, and fully torn down after capture-idle-timeout seconds idle (see the
+	 * on_session_* hooks + maybe_tear_down_idle_capture). So an idle server holds no
+	 * screencast and KDE shows no "sharing active" indicator. The capture size is
+	 * learned at connect time, in peer_post_connect. */
 
 	listener = freerdp_listener_new();
 	if (!listener)
@@ -181,6 +307,10 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 
 	while (!*cfg->stop)
 	{
+		/* Release the screencast once it has been idle past the timeout (clears KDE's
+		 * "sharing active" indicator). Cheap no-op while connected or already torn down. */
+		maybe_tear_down_idle_capture(cfg->capture_idle_timeout_s);
+
 		HANDLE handles[32];
 		DWORD  count = listener->GetEventHandles(listener, handles, ARRAYSIZE(handles));
 		if (count == 0)
@@ -210,9 +340,10 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	rc = 0;
 
 cleanup:
-	/* g_params.capture is intentionally NOT closed here: detached peer threads may
-	 * still be streaming from it during shutdown, and the process is exiting
-	 * anyway. It stays reachable via the static g_params (so LSan stays quiet). */
+	/* g_params.capture is normally already NULL here (closed on the last client's
+	 * release, on_session_release). It is non-NULL only if a peer is still streaming
+	 * at shutdown — and that detached thread may still touch it — so it is
+	 * intentionally NOT closed here; the process is exiting anyway. */
 	if (listener)
 		freerdp_listener_free(listener);
 	/* cert/key are referenced by g_params and any live peer threads; intentionally

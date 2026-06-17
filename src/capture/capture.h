@@ -44,6 +44,12 @@ void wayrdp_capture_request_full(wayrdp_capture* cap);
  * a full repaint — for answering a client RefreshRect on a static screen (the caller
  * supplies the region to encode). */
 void wayrdp_capture_redeliver(wayrdp_capture* cap);
+/* Pause (active=0) or resume (active=1) the capture. Paused frees the heavy
+ * resources (frames/encode/GPU) and drops the compositor's recording indicator
+ * while keeping the portal+PipeWire session, so resume is immediate. Used to idle
+ * the capture between client connections without paying the portal cost on connect. */
+void wayrdp_capture_set_active(wayrdp_capture* cap, int active);
+
 /* Snapshot the current cursor position/metadata (cheap; safe to call every poll). */
 void wayrdp_capture_cursor(wayrdp_capture* cap, wayrdp_cursor_state* out);
 /* Copy the current cursor shape as packed BGRA (top-down, width*height*4) into dst.

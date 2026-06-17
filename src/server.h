@@ -16,6 +16,9 @@ typedef struct
 	const char* const* allow_users;   /* NULL-terminated allowlist (NULL = allow any) */
 	const char*        pam_service;   /* PAM service name (default "wayrdp") */
 	int                reconnect_window_s;
+	int                capture_idle_timeout_s; /* tear the screencast down after this many seconds
+	                                            * with no client (0 = immediately); a reconnect
+	                                            * within it just resumes the paused capture */
 	int                lock_on_release;   /* loginctl lock-session on release (default 0) */
 	int                logout_on_release; /* loginctl terminate-user on release */
 	const char*        ntlm_sam;          /* NLA NTLM SAM file (NULL = TLS-only + PAM) */

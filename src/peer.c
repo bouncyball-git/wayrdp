@@ -284,6 +284,18 @@ static BOOL peer_post_connect(freerdp_peer* client)
 		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", acct);
 	}
 
+	/* The session claim (above, NLA in Logon or PAM here) opened the capture via the
+	 * auth hook. Read its geometry now so Activate can resize the client desktop to it
+	 * and the GFX surface is built at the capture size (see PLAN.md §4). */
+	wayrdp_peer_params* params = (wayrdp_peer_params*)client->ContextExtra;
+	if (params->capture)
+	{
+		wayrdp_capture_info info;
+		wayrdp_capture_info_get(params->capture, &info);
+		ctx->cap_w = info.width;
+		ctx->cap_h = info.height;
+	}
+
 	wlog_info("peer: %s connected, desktop %" PRIu32 "x%" PRIu32 "x%" PRIu32, client->hostname,
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),
@@ -443,19 +455,11 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 		return FALSE;
 	}
 
-	/* Remember the capture size; the client desktop is resized to it on Activate
-	 * (DesktopResize), and the GFX surface is created at it — so surface == desktop
-	 * and the encoded frame matches the surface exactly (see PLAN.md §4). */
+	/* The capture is opened on claim (peer_post_connect), so its size isn't known yet
+	 * here — cap_w/cap_h are read there, before Activate resizes the client desktop. */
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
 	ctx->h264_encoder = params->h264_encoder;
 	ctx->codec_pref = params->codec_pref;
-	if (params->capture)
-	{
-		wayrdp_capture_info info;
-		wayrdp_capture_info_get(params->capture, &info);
-		ctx->cap_w = info.width;
-		ctx->cap_h = info.height;
-	}
 	return TRUE;
 }
 

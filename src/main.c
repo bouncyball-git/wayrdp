@@ -72,6 +72,10 @@ static void usage(const char* argv0)
 	       "  --pam-service NAME PAM service name (default: wayrdp)\n"
 	       "  --reconnect-window S  Hold the session S seconds for the owner to reconnect "
 	       "(default: 30)\n"
+	       "  --capture-idle-timeout S  Tear down the screen-share S seconds after the last\n"
+	       "                     client disconnects (0 = at once); a reconnect within S resumes\n"
+	       "                     instantly. Smaller = KDE 'sharing' indicator clears sooner but\n"
+	       "                     reconnects re-open the capture (~1s). (default: 3)\n"
 	       "  --lock-on-release  Lock the desktop on disconnect (default: leave it unlocked)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --set-nla-password Set the NLA password (writes its NT hash to the SAM file), exit.\n"
@@ -607,6 +611,7 @@ int main(int argc, char** argv)
 		.port = WAYRDP_DEFAULT_PORT,
 		.pam_service = "wayrdp",
 		.reconnect_window_s = 30,
+		.capture_idle_timeout_s = 3, /* tear the screencast down 3s after the last client leaves */
 		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
 		.clipboard = 1,       /* default: clipboard redirection on (client must enable it too) */
 		.audio = 1,           /* default: audio output on (client must enable it too) */
@@ -636,6 +641,7 @@ int main(int argc, char** argv)
 		OPT_ALLOW_USER,
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
+		OPT_CAPTURE_IDLE_TIMEOUT,
 		OPT_LOGOUT_ON_RELEASE,
 		OPT_LOCK_ON_RELEASE,
 		OPT_NTLM_SAM,
@@ -655,6 +661,7 @@ int main(int argc, char** argv)
 		{ "allow-user", required_argument, NULL, OPT_ALLOW_USER },
 		{ "pam-service", required_argument, NULL, OPT_PAM_SERVICE },
 		{ "reconnect-window", required_argument, NULL, OPT_RECONNECT },
+		{ "capture-idle-timeout", required_argument, NULL, OPT_CAPTURE_IDLE_TIMEOUT },
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "lock-on-release", no_argument, NULL, OPT_LOCK_ON_RELEASE },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
@@ -736,6 +743,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_RECONNECT:
 				cfg.reconnect_window_s = (int)strtol(optarg, NULL, 10);
+				break;
+			case OPT_CAPTURE_IDLE_TIMEOUT:
+				cfg.capture_idle_timeout_s = (int)strtol(optarg, NULL, 10);
 				break;
 			case OPT_LOGOUT_ON_RELEASE:
 				cfg.logout_on_release = 1;

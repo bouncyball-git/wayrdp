@@ -90,6 +90,12 @@ void wayrdp_capture_redeliver(wayrdp_capture* c)
 	wayrdp_pw_redeliver(c->pw);
 }
 
+void wayrdp_capture_set_active(wayrdp_capture* c, int active)
+{
+	if (c && c->pw)
+		wayrdp_pw_set_active(c->pw, active);
+}
+
 void wayrdp_capture_cursor(wayrdp_capture* c, wayrdp_cursor_state* out)
 {
 	wayrdp_pw_cursor(c->pw, out);

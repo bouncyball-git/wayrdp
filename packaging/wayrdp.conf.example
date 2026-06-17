@@ -16,6 +16,13 @@ pam-service = wayrdp
 # Hold the session this many seconds for the owner to reconnect after a drop.
 reconnect-window = 30
 
+# Tear down the screen-share this many seconds after the last client disconnects.
+# Until then the capture is only paused (no frames/encode), so a quick reconnect
+# resumes instantly; once it elapses the portal session is closed and KDE stops
+# showing the "screen sharing active" indicator. 0 = tear down immediately on
+# disconnect (every reconnect then re-opens the capture, ~1s). Default 3.
+capture-idle-timeout = 3
+
 # On disconnect the session is left as-is by default (desktop keeps running
 # unlocked; reconnect within the window resumes). Uncomment one to harden:
 # lock-on-release = true    # loginctl lock-session — protect the physical screen

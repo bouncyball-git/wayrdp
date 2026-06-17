@@ -18,6 +18,7 @@ typedef struct
 {
 	const char*                  cert_file;
 	const char*                  key_file;
+	const char*                  token_path;        /* portal restore-token cache (lazy capture open) */
 	const char*                  ntlm_sam;          /* NLA NTLM SAM file; NULL = TLS-only + PAM */
 	int                          h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
 	wayrdp_h264_encoder          h264_encoder;      /* AVC420 backend preference */

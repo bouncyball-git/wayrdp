@@ -30,6 +30,17 @@ typedef struct
 /* Store config and initialise the ownership state. Call once at startup. */
 void wayrdp_auth_init(const wayrdp_auth_config* cfg);
 
+/* Session lifecycle hooks, fired in lock-step with single-owner ownership and from
+ * inside its critical section: on_claim when a session is claimed (active 0→1),
+ * on_release when the owner's last connection drops (active 1→0). This lets the
+ * server open/close the shared capture exactly while a client is connected — so the
+ * compositor screencast is never held on an idle server. Both run under the
+ * ownership lock (so open and close can't interleave with another claim); keep them
+ * short. Pass NULL to disable. Call once at startup, after wayrdp_auth_init. */
+typedef void (*wayrdp_session_hook)(void* userdata);
+void wayrdp_auth_set_session_hooks(wayrdp_session_hook on_claim, wayrdp_session_hook on_release,
+                                   void* userdata);
+
 /* Authenticate (PAM) + authorize (allowlist) + claim the single-owner session.
  * Returns true only if all three pass. (TLS-only path with a cleartext password.) */
 bool wayrdp_auth_login(const char* user, const char* password);

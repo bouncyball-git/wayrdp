@@ -81,6 +81,10 @@ static char            g_owner[256];   /* current/last owner ("" = none) */
 static int             g_active;       /* active connections for the owner */
 static struct timespec g_released_at;  /* when g_active last hit 0 */
 
+static wayrdp_session_hook g_on_claim;   /* fired under g_mu on active 0→1 */
+static wayrdp_session_hook g_on_release; /* fired under g_mu on active 1→0 */
+static void*               g_hook_ud;
+
 void wayrdp_auth_init(const wayrdp_auth_config* cfg)
 {
 	g_allow = cfg->allow_users;
@@ -89,6 +93,14 @@ void wayrdp_auth_init(const wayrdp_auth_config* cfg)
 	g_reconnect_window_s = cfg->reconnect_window_s;
 	g_lock_on_release = cfg->lock_on_release;
 	g_logout_on_release = cfg->logout_on_release;
+}
+
+void wayrdp_auth_set_session_hooks(wayrdp_session_hook on_claim, wayrdp_session_hook on_release,
+                                   void* userdata)
+{
+	g_on_claim = on_claim;
+	g_on_release = on_release;
+	g_hook_ud = userdata;
 }
 
 static bool allowed_user(const char* user)
@@ -132,6 +144,10 @@ static bool claim_owner(const char* user)
 		g_active = 1;
 		ok = true;
 		wlog_info("auth: session claimed by '%s'", user);
+		/* Open the capture in lock-step with the claim, still under g_mu so no other
+		 * connection can interleave between the release-close and this open. */
+		if (g_on_claim)
+			g_on_claim(g_hook_ud);
 	}
 	else
 	{
@@ -215,6 +231,11 @@ void wayrdp_auth_logout(const char* user)
 			wlog_info("auth: '%s' disconnected — holding session %ds for reconnect", user,
 			          g_reconnect_window_s);
 			released = true;
+			/* Tear the capture down now (option A): the screencast is stateless, so a
+			 * reconnect within the window simply re-opens it via the restore token. The
+			 * ownership grace window is unaffected. Under g_mu, so it can't race a claim. */
+			if (g_on_release)
+				g_on_release(g_hook_ud);
 		}
 	}
 	pthread_mutex_unlock(&g_mu);
