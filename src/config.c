@@ -10,6 +10,7 @@
  * leaking onto the stack — keeps LSan quiet). */
 static char s_bind[256];
 static char s_token[1024];
+static char s_capdisplay[64];
 static char s_pam[128];
 static char s_ntlm[1024];
 static char s_log[1024];
@@ -48,6 +49,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->port = (int)strtol(val, NULL, 10);
 	else if (strcmp(key, "token") == 0)
 		cfg->token_path = stash(s_token, sizeof(s_token), val);
+	else if (strcmp(key, "capture-display") == 0)
+		cfg->capture_display = stash(s_capdisplay, sizeof(s_capdisplay), val);
 	else if (strcmp(key, "pam-service") == 0)
 		cfg->pam_service = stash(s_pam, sizeof(s_pam), val);
 	else if (strcmp(key, "reconnect-window") == 0)

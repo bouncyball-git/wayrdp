@@ -7,9 +7,10 @@
 
 typedef struct
 {
-	const char* bind;       /* listen address, NULL = all interfaces */
-	int         port;       /* listen port */
-	const char* token_path; /* portal restore-token cache path */
+	const char* bind;            /* listen address, NULL = all interfaces */
+	int         port;            /* listen port */
+	const char* token_path;      /* portal restore-token cache path */
+	const char* capture_display; /* preferred display UUID to capture (NULL = auto) */
 	const char* log_path;   /* if set, redirect stderr (our log + FreeRDP WLog) here */
 
 	/* Access control (see auth.h). */

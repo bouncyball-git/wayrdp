@@ -30,7 +30,10 @@ typedef struct
 	uint64_t shape_seq;      /* bumps on every shape (bitmap) change */
 } wayrdp_cursor_state;
 
-wayrdp_capture* wayrdp_capture_open(const char* restore_token_path);
+/* Open a capture. `token_path` is the per-display restore-token file (NULL to
+ * disable persistence); `prefer_uuid` is the KScreen UUID to capture by preference
+ * (NULL/"" = auto: primary, then any enabled+connected). */
+wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_uuid);
 void            wayrdp_capture_info_get(wayrdp_capture* cap, wayrdp_capture_info* info);
 /* Returns 0 on a fresh frame, >0 for no-change, <0 on error. */
 int             wayrdp_capture_grab(wayrdp_capture* cap, const uint8_t** bgrx, int* stride);

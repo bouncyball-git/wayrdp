@@ -27,14 +27,15 @@ typedef struct
 	bool     have_geom;
 	int      x, y;     /* logical position of the captured output (pointer mapping) */
 	int      w, h;     /* size reported by the portal */
+	char     restore_token[1024]; /* fresh restore token from Start ("" if none) */
 } wayrdp_portal_stream;
 
-/* Negotiate a persistent ScreenCast session and open the PipeWire remote. On
- * first use this pops a one-time consent dialog; with a cached restore token
- * (token_path, NULL to disable) subsequent calls are silent. The D-Bus
- * connection is kept open — the session lives until wayrdp_portal_close().
- * Fills *out and returns the portal handle, or NULL on failure. */
-wayrdp_portal* wayrdp_portal_open(const char* token_path, unsigned cursor_mode,
+/* Negotiate a persistent ScreenCast session and open the PipeWire remote. Pass the
+ * caller-chosen `restore_token` to silently restore a previous selection (NULL/empty
+ * pops the one-time consent picker); the fresh token issued by Start is returned in
+ * out->restore_token for the caller to persist. The D-Bus connection is kept open —
+ * the session lives until wayrdp_portal_close(). Returns the handle, or NULL. */
+wayrdp_portal* wayrdp_portal_open(const char* restore_token, unsigned cursor_mode,
                                   wayrdp_portal_stream* out);
 
 /* Close the D-Bus connection (ends the session). Does NOT close the fd in the

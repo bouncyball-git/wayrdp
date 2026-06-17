@@ -387,8 +387,7 @@ static int do_select_sources(struct wayrdp_portal* p, unsigned cursor_mode, cons
 	return 0;
 }
 
-static int do_start(struct wayrdp_portal* p, const char* token_path, int have_token,
-                    wayrdp_portal_stream* out)
+static int do_start(struct wayrdp_portal* p, int have_token, wayrdp_portal_stream* out)
 {
 	char token[32];
 	next_token(p, token, sizeof(token));
@@ -438,7 +437,7 @@ static int do_start(struct wayrdp_portal* p, const char* token_path, int have_to
 			{
 				const char* tok = NULL;
 				if (sd_bus_message_read(res, "v", "s", &tok) >= 0 && tok && *tok)
-					write_token(token_path, tok);
+					snprintf(out->restore_token, sizeof(out->restore_token), "%s", tok);
 			}
 			else if (key && strcmp(key, "streams") == 0)
 			{
@@ -503,7 +502,7 @@ static int do_open_pw_remote(struct wayrdp_portal* p, int* out_fd)
 	return 0;
 }
 
-wayrdp_portal* wayrdp_portal_open(const char* token_path, unsigned cursor_mode,
+wayrdp_portal* wayrdp_portal_open(const char* restore_token, unsigned cursor_mode,
                                   wayrdp_portal_stream* out)
 {
 	struct wayrdp_portal* p = calloc(1, sizeof(*p));
@@ -533,22 +532,19 @@ wayrdp_portal* wayrdp_portal_open(const char* token_path, unsigned cursor_mode,
 		p->sender[j] = '\0';
 	}
 
-	char* restore_tok = read_token(token_path);
+	const char* restore_tok = (restore_token && *restore_token) ? restore_token : NULL;
 
 	if (do_create_session(p) < 0)
-		goto fail_tok;
+		goto fail;
 	if (do_select_sources(p, cursor_mode, restore_tok) < 0)
-		goto fail_tok;
-	if (do_start(p, token_path, restore_tok != NULL, out) < 0)
-		goto fail_tok;
+		goto fail;
+	if (do_start(p, restore_tok != NULL, out) < 0)
+		goto fail;
 	if (do_open_pw_remote(p, &out->fd) < 0)
-		goto fail_tok;
+		goto fail;
 
-	free(restore_tok);
 	return p;
 
-fail_tok:
-	free(restore_tok);
 fail:
 	sd_bus_flush_close_unref(p->bus);
 	free(p);

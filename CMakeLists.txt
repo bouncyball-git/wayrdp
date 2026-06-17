@@ -107,6 +107,8 @@ add_executable(wayrdp
 	src/gfx.c
 	src/session.c
 	src/notice.c
+	src/display.c
+	src/tokenstore.c
 	src/auth.c
 	src/config.c
 	src/capture/capture.c

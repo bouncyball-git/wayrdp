@@ -1,6 +1,9 @@
 #include <stdlib.h>
+#include <string.h>
 
+#include "../display.h"
 #include "../log.h"
+#include "../tokenstore.h"
 #include "capture.h"
 #include "pipewire.h"
 #include "portal.h"
@@ -15,17 +18,67 @@ struct wayrdp_capture
 	wayrdp_capture_info info;
 };
 
-wayrdp_capture* wayrdp_capture_open(const char* restore_token_path)
+/* Pick which display's saved token to restore, in priority order: the configured
+ * prefer_uuid, then the primary output, then any enabled+connected one. Returns a
+ * malloc'd token (caller frees) and sets *chosen to the matched display, or NULL for
+ * none (→ interactive picker). */
+static char* pick_restore_token(const char* token_path, const char* prefer_uuid,
+                                const wayrdp_display* disp, int nd, const wayrdp_display** chosen)
+{
+	*chosen = NULL;
+	if (!token_path)
+		return NULL;
+	for (int pass = 0; pass < 3; pass++)
+	{
+		for (int i = 0; i < nd; i++)
+		{
+			const wayrdp_display* d = &disp[i];
+			if (!d->enabled || !d->connected)
+				continue;
+			int match = (pass == 0) ? (prefer_uuid && *prefer_uuid && strcmp(d->uuid, prefer_uuid) == 0)
+			            : (pass == 1) ? d->primary
+			                          : 1;
+			if (!match)
+				continue;
+			char* tok = wayrdp_token_get(token_path, d->uuid);
+			if (tok)
+			{
+				*chosen = d;
+				return tok;
+			}
+		}
+	}
+	return NULL;
+}
+
+wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_uuid)
 {
 	struct wayrdp_capture* c = calloc(1, sizeof(*c));
 	if (!c)
 		return NULL;
 
+	/* Enumerate displays and choose which one's token to restore (silent), so we
+	 * capture the right output and can persist the refreshed token under its uuid. */
+	wayrdp_display        disp[WAYRDP_DISPLAY_MAX];
+	int                   nd = wayrdp_display_list(disp, WAYRDP_DISPLAY_MAX);
+	const wayrdp_display* chosen = NULL;
+	char*                 restore_tok =
+	    pick_restore_token(token_path, prefer_uuid, disp, nd < 0 ? 0 : nd, &chosen);
+	if (chosen)
+	{
+		char lbl[160];
+		wayrdp_display_label(chosen, lbl, sizeof(lbl));
+		wlog_info("capture: restoring saved display [%s]", lbl);
+	}
+	else
+		wlog_info("capture: no saved token for a current display — interactive selection needed");
+
 	wayrdp_portal_stream st = { 0 };
 	/* METADATA cursor mode: cursor stays out of the captured frame (no damage on
 	 * mouse move) and arrives as SPA_META_Cursor, which we forward as RDP pointer
 	 * updates so touch clients see it. Compositors lacking it fall back gracefully. */
-	c->portal = wayrdp_portal_open(restore_token_path, WAYRDP_CURSOR_METADATA, &st);
+	c->portal = wayrdp_portal_open(restore_tok, WAYRDP_CURSOR_METADATA, &st);
+	free(restore_tok);
 	if (!c->portal)
 	{
 		free(c);
@@ -54,6 +107,33 @@ wayrdp_capture* wayrdp_capture_open(const char* restore_token_path)
 	wlog_info("capture: %dx%d stride=%d; output origin (%d,%d) logical %dx%d%s", w, h, stride,
 	          c->info.origin_x, c->info.origin_y, c->info.log_w, c->info.log_h,
 	          st.have_geom ? "" : " (no portal geometry)");
+
+	/* Persist the refreshed restore token under the captured display's uuid. Map the
+	 * captured output to a display by logical position (unique per output); fall back
+	 * to the one we restored. */
+	if (token_path && st.restore_token[0])
+	{
+		const wayrdp_display* d = NULL;
+		if (st.have_geom)
+			for (int i = 0; i < nd; i++)
+				if (disp[i].x == st.x && disp[i].y == st.y)
+				{
+					d = &disp[i];
+					break;
+				}
+		if (!d)
+			d = chosen;
+		if (d)
+		{
+			char lbl[160];
+			wayrdp_display_label(d, lbl, sizeof(lbl));
+			if (wayrdp_token_put(token_path, d->uuid, st.restore_token, lbl) == 0)
+				wlog_info("capture: saved restore token for [%s]", lbl);
+		}
+		else
+			wlog_warn("capture: captured output not matched to a display — token not saved");
+	}
+
 	return c;
 }
 

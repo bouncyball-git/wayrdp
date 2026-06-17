@@ -108,7 +108,7 @@ static void* capture_open_thread(void* arg)
 	/* Skip the slow portal open when no display is connected — show the notice now. */
 	wayrdp_capture* cap = NULL;
 	if (any_display_connected())
-		cap = wayrdp_capture_open(p->token_path);
+		cap = wayrdp_capture_open(p->token_path, p->capture_display);
 	else
 		wlog_warn("no display connected (all monitors off?) — skipping portal open");
 
@@ -351,6 +351,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.cert_file = cert;
 	g_params.key_file = key;
 	g_params.token_path = cfg->token_path;
+	g_params.capture_display = cfg->capture_display;
 	g_params.ntlm_sam = cfg->ntlm_sam;
 	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
 	g_params.h264_encoder = cfg->h264_encoder;

@@ -76,6 +76,8 @@ static void usage(const char* argv0)
 	       "                     client disconnects (0 = at once); a reconnect within S resumes\n"
 	       "                     instantly. Smaller = KDE 'sharing' indicator clears sooner but\n"
 	       "                     reconnects re-open the capture (~1s). (default: 3)\n"
+	       "  --capture-display UUID  Prefer this KScreen output UUID (see 'kscreen-doctor -o');\n"
+	       "                     default auto = primary, then any enabled+connected.\n"
 	       "  --lock-on-release  Lock the desktop on disconnect (default: leave it unlocked)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --set-nla-password Set the NLA password (writes its NT hash to the SAM file), exit.\n"
@@ -298,7 +300,7 @@ static int run_set_nla_password(const char* sam_path, const char* user)
  * capture-test.ppm. Verifies the Phase 3 capture path end to end. */
 static int run_capture_test(const char* token_path, int frames)
 {
-	wayrdp_capture* cap = wayrdp_capture_open(token_path);
+	wayrdp_capture* cap = wayrdp_capture_open(token_path, NULL);
 	if (!cap)
 	{
 		wlog_error("capture-test: open failed (consent declined or no portal?)");
@@ -642,6 +644,7 @@ int main(int argc, char** argv)
 		OPT_PAM_SERVICE,
 		OPT_RECONNECT,
 		OPT_CAPTURE_IDLE_TIMEOUT,
+		OPT_CAPTURE_DISPLAY,
 		OPT_LOGOUT_ON_RELEASE,
 		OPT_LOCK_ON_RELEASE,
 		OPT_NTLM_SAM,
@@ -662,6 +665,7 @@ int main(int argc, char** argv)
 		{ "pam-service", required_argument, NULL, OPT_PAM_SERVICE },
 		{ "reconnect-window", required_argument, NULL, OPT_RECONNECT },
 		{ "capture-idle-timeout", required_argument, NULL, OPT_CAPTURE_IDLE_TIMEOUT },
+		{ "capture-display", required_argument, NULL, OPT_CAPTURE_DISPLAY },
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "lock-on-release", no_argument, NULL, OPT_LOCK_ON_RELEASE },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
@@ -746,6 +750,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_CAPTURE_IDLE_TIMEOUT:
 				cfg.capture_idle_timeout_s = (int)strtol(optarg, NULL, 10);
+				break;
+			case OPT_CAPTURE_DISPLAY:
+				cfg.capture_display = optarg;
 				break;
 			case OPT_LOGOUT_ON_RELEASE:
 				cfg.logout_on_release = 1;
