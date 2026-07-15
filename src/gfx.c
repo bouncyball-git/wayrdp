@@ -135,33 +135,48 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 		return FALSE;
 	}
 
-	RDPGFX_CREATE_SURFACE_PDU create = {
-		.surfaceId = ctx->surface_id,
-		.width = (UINT16)w,
-		.height = (UINT16)h,
-		.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888,
-	};
-	if (gfx->CreateSurface(gfx, &create) != CHANNEL_RC_OK)
+	/* One surface per monitor when we're streaming the whole desktop: each is mapped to
+	 * its monitor's origin, so the session can skip encoding a monitor that didn't
+	 * change. A single-output grab keeps exactly one surface covering the capture. */
+	ctx->n_surfaces = 0;
+	for (UINT32 i = 0; i < count; i++)
 	{
-		wlog_error("gfx: CreateSurface failed");
-		return FALSE;
+		const UINT16 sid = (UINT16)(ctx->surface_id + i);
+		const INT32  mx = defs[i].left, my = defs[i].top;
+		const UINT16 mw = (UINT16)(defs[i].right - defs[i].left + 1); /* rects are inclusive */
+		const UINT16 mh = (UINT16)(defs[i].bottom - defs[i].top + 1);
+
+		RDPGFX_CREATE_SURFACE_PDU create = {
+			.surfaceId = sid,
+			.width = mw,
+			.height = mh,
+			.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888,
+		};
+		if (gfx->CreateSurface(gfx, &create) != CHANNEL_RC_OK)
+		{
+			wlog_error("gfx: CreateSurface %u failed", sid);
+			return FALSE;
+		}
+
+		RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map = {
+			.surfaceId = sid,
+			.reserved = 0,
+			.outputOriginX = (UINT32)mx,
+			.outputOriginY = (UINT32)my,
+		};
+		if (gfx->MapSurfaceToOutput(gfx, &map) != CHANNEL_RC_OK)
+		{
+			wlog_error("gfx: MapSurfaceToOutput %u failed", sid);
+			return FALSE;
+		}
+		ctx->surfaces[ctx->n_surfaces++] = (wayrdp_surface_region){
+			.surface_id = sid, .x = mx, .y = my, .w = mw, .h = mh,
+		};
 	}
 
-	RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map = {
-		.surfaceId = ctx->surface_id,
-		.reserved = 0,
-		.outputOriginX = 0,
-		.outputOriginY = 0,
-	};
-	if (gfx->MapSurfaceToOutput(gfx, &map) != CHANNEL_RC_OK)
-	{
-		wlog_error("gfx: MapSurfaceToOutput failed");
-		return FALSE;
-	}
-
-	wlog_info("gfx: surface %u created %" PRIu32 "x%" PRIu32 ", mapped to output (%" PRIu32
-	          " monitor%s)",
-	          ctx->surface_id, w, h, count, count == 1 ? "" : "s");
+	wlog_info("gfx: %" PRIu32 " surface%s created for %" PRIu32 "x%" PRIu32 " (%" PRIu32
+	          " monitor%s), mapped to output",
+	          count, count == 1 ? "" : "s", w, h, count, count == 1 ? "" : "s");
 	return TRUE;
 }
 

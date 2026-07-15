@@ -19,13 +19,26 @@
 /* Max changed rectangles sent per frame (matches the capture's damage cap). */
 #define WAYRDP_MAX_DAMAGE_RECTS 96
 
+/* One streamed surface: the capture region it shows plus its own encoder. With a
+ * whole-desktop grab there is one of these per monitor, so a monitor that didn't
+ * change costs no encode and no bytes at all. */
+struct wayrdp_out
+{
+	wayrdp_surface_region reg;
+	wayrdp_encoder*       enc; /* owned; sized to reg.w x reg.h */
+	/* Damage path (ClearCodec) scratch — rects != NULL iff that path is on. */
+	wayrdp_rect*          rects;
+	wayrdp_encoded_frame* eframes;
+	int                   max_rects;
+};
+
 struct wayrdp_session
 {
 	wayrdp_capture*      cap; /* shared, not owned */
 	RdpgfxServerContext* gfx; /* not owned */
-	wayrdp_encoder*      enc; /* owned */
-	uint16_t             surface_id;
-	int                  width, height;
+	struct wayrdp_out    out[WAYRDP_MAX_SURFACES];
+	int                  n_out;
+	int                  width, height; /* full capture size */
 	uint32_t             frame_id;
 	uint32_t             last_ack;
 	uint32_t             start_ms;       /* session_start wall time, for first-paint latency */
@@ -36,15 +49,10 @@ struct wayrdp_session
 	 * several inputs before emitting its first packet, so a single forced frame onto
 	 * an idle screen would get stuck inside the encoder — we must keep feeding it. */
 	int                  need_initial;
-	/* Damage path (ClearCodec): we send only the rects the compositor reports as
-	 * changed (from the capture's VideoDamage). rects != NULL iff this path is on. */
-	wayrdp_rect*          rects;   /* owned scratch for damage rects */
-	wayrdp_encoded_frame* eframes; /* owned scratch for per-rect encoded output */
-	int                   max_rects;
 	/* Client-requested refresh regions (RefreshRect), to repaint on the next frame
 	 * in addition to compositor damage — e.g. a re-expose, or a keepalive probe. */
-	wayrdp_rect           refresh[WAYRDP_MAX_DAMAGE_RECTS];
-	int                   refresh_n;
+	wayrdp_rect          refresh[WAYRDP_MAX_DAMAGE_RECTS];
+	int                  refresh_n;
 };
 
 static uint32_t now_ms(void)
@@ -54,10 +62,24 @@ static uint32_t now_ms(void)
 	return (uint32_t)((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }
 
+static void out_close(struct wayrdp_out* o)
+{
+	free(o->rects);
+	free(o->eframes);
+	o->rects = NULL;
+	o->eframes = NULL;
+	wayrdp_encoder_close(o->enc);
+	o->enc = NULL;
+}
+
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps,
+                                     const wayrdp_surface_region* regions, int n_regions,
+                                     wayrdp_codec codec, int bitrate_kbps,
                                      wayrdp_h264_encoder h264_enc)
 {
+	if (!regions || n_regions < 1 || n_regions > WAYRDP_MAX_SURFACES)
+		return NULL;
+
 	wayrdp_capture_info info;
 	wayrdp_capture_info_get(cap, &info);
 
@@ -66,36 +88,45 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 		return NULL;
 	s->cap = cap;
 	s->gfx = gfx;
-	s->surface_id = surface_id;
 	s->width = info.width;
 	s->height = info.height;
 	s->start_ms = now_ms();
+	s->n_out = n_regions;
 
-	/* gfx already CONFIRMED `codec`, so failing to open it would diverge from what
-	 * the client expects — fail the session cleanly instead. */
-	s->enc = wayrdp_encoder_open(codec, info.width, info.height, bitrate_kbps, h264_enc);
-	if (!s->enc)
+	for (int i = 0; i < n_regions; i++)
 	{
-		wlog_error("session: encoder open failed for the negotiated codec");
-		free(s);
-		return NULL;
-	}
+		struct wayrdp_out* o = &s->out[i];
+		o->reg = regions[i];
 
-	/* ClearCodec streams only the rects the compositor reports as changed (the
-	 * experimental damage path). Allocation failure is non-fatal — full frames. */
-	if (wayrdp_encoder_supports_damage(s->enc))
-	{
-		s->rects = malloc(sizeof(wayrdp_rect) * WAYRDP_MAX_DAMAGE_RECTS);
-		s->eframes = malloc(sizeof(wayrdp_encoded_frame) * WAYRDP_MAX_DAMAGE_RECTS);
-		if (s->rects && s->eframes)
-			s->max_rects = WAYRDP_MAX_DAMAGE_RECTS;
-		else
+		/* gfx already CONFIRMED `codec`, so failing to open it would diverge from what
+		 * the client expects — fail the session cleanly instead. */
+		o->enc = wayrdp_encoder_open(codec, o->reg.w, o->reg.h, bitrate_kbps, h264_enc);
+		if (!o->enc)
 		{
-			free(s->rects);
-			free(s->eframes);
-			s->rects = NULL;
-			s->eframes = NULL;
-			wlog_warn("session: damage scratch alloc failed — streaming full frames");
+			wlog_error("session: encoder open failed for the negotiated codec (%dx%d)", o->reg.w,
+			           o->reg.h);
+			for (int j = 0; j <= i; j++)
+				out_close(&s->out[j]);
+			free(s);
+			return NULL;
+		}
+
+		/* ClearCodec streams only the rects the compositor reports as changed (the
+		 * experimental damage path). Allocation failure is non-fatal — full frames. */
+		if (wayrdp_encoder_supports_damage(o->enc))
+		{
+			o->rects = malloc(sizeof(wayrdp_rect) * WAYRDP_MAX_DAMAGE_RECTS);
+			o->eframes = malloc(sizeof(wayrdp_encoded_frame) * WAYRDP_MAX_DAMAGE_RECTS);
+			if (o->rects && o->eframes)
+				o->max_rects = WAYRDP_MAX_DAMAGE_RECTS;
+			else
+			{
+				free(o->rects);
+				free(o->eframes);
+				o->rects = NULL;
+				o->eframes = NULL;
+				wlog_warn("session: damage scratch alloc failed — streaming full frames");
+			}
 		}
 	}
 
@@ -108,8 +139,13 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	const char* codec_label = codec == WAYRDP_CODEC_AVC420       ? "AVC420 / H.264"
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
 	                                                             : "RemoteFX Progressive";
-	wlog_info("session: streaming %dx%d (%s%s) to surface %u", info.width, info.height, codec_label,
-	          s->rects ? ", damage-tracked" : "", surface_id);
+	if (n_regions == 1)
+		wlog_info("session: streaming %dx%d (%s%s) to surface %u", info.width, info.height,
+		          codec_label, s->out[0].rects ? ", damage-tracked" : "", s->out[0].reg.surface_id);
+	else
+		wlog_info("session: streaming %dx%d (%s) as %d per-monitor surfaces — idle monitors are "
+		          "not encoded",
+		          info.width, info.height, codec_label, n_regions);
 	return s;
 }
 
@@ -127,43 +163,64 @@ static int collect_damage(wayrdp_session* s, wayrdp_rect* out, int max, int* ful
 	return n;
 }
 
-/* Damage path: send only the rects the compositor reported as changed (from the
- * capture's VideoDamage — no diffing here), each as its own ClearCodec
- * SurfaceCommand batched in one StartFrame/EndFrame. Returns 0 sent, <0 on error. */
-static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
+/* Clip desktop-space damage to an output's region and translate to output-local
+ * coordinates. Returns the number of rects written. */
+static int local_damage(const wayrdp_surface_region* r, const wayrdp_rect* in, int n,
+                        wayrdp_rect* out, int max)
 {
-	int full = 0;
-	int n = collect_damage(s, s->rects, s->max_rects, &full);
+	int k = 0;
+	for (int i = 0; i < n && k < max; i++)
+	{
+		const int x0 = in[i].x > r->x ? in[i].x : r->x;
+		const int y0 = in[i].y > r->y ? in[i].y : r->y;
+		const int ix1 = in[i].x + in[i].w, iy1 = in[i].y + in[i].h;
+		const int rx1 = r->x + r->w, ry1 = r->y + r->h;
+		const int x1 = ix1 < rx1 ? ix1 : rx1;
+		const int y1 = iy1 < ry1 ? iy1 : ry1;
+		if (x1 <= x0 || y1 <= y0)
+			continue; /* damage doesn't touch this monitor */
+		out[k++] = (wayrdp_rect){ .x = x0 - r->x, .y = y0 - r->y, .w = x1 - x0, .h = y1 - y0 };
+	}
+	return k;
+}
+
+/* Top-left of this output's region inside the capture buffer. No copy: the encoder
+ * reads reg.h rows of reg.w pixels using the full-desktop stride. */
+static const uint8_t* slice(const uint8_t* bgrx, int stride, const wayrdp_surface_region* r)
+{
+	return bgrx + (size_t)r->y * (size_t)stride + (size_t)r->x * 4;
+}
+
+/* Damage path (ClearCodec): send only the changed rects, each as its own
+ * SurfaceCommand. Emits no frame markers — the caller brackets the whole tick.
+ * Returns the number of commands sent, or <0 on error. */
+static int send_damage(wayrdp_session* s, struct wayrdp_out* o, const uint8_t* bgrx, int stride,
+                       const wayrdp_rect* dmg, int n, int full)
+{
 	if (full || n <= 0)
 	{
-		/* Whole-surface repaint (first frame / no damage meta / too fragmented). */
-		s->rects[0] = (wayrdp_rect){ .x = 0, .y = 0, .w = s->width, .h = s->height };
+		o->rects[0] = (wayrdp_rect){ .x = 0, .y = 0, .w = o->reg.w, .h = o->reg.h };
 		n = 1;
 	}
+	else
+	{
+		for (int i = 0; i < n; i++)
+			o->rects[i] = dmg[i];
+	}
 
-	/* Encode all changed rects in one batch (parallel for large frames), then send
-	 * them in order — seqNumbers were stamped in this same order. */
-	if (wayrdp_encoder_frame_rects(s->enc, bgrx, stride, s->rects, n, s->eframes) != 0)
+	if (wayrdp_encoder_frame_rects(o->enc, slice(bgrx, stride, &o->reg), stride, o->rects, n,
+	                               o->eframes) != 0)
 	{
 		wlog_error("session: rect batch encode failed");
 		return -1;
 	}
 
-	const uint32_t       fid = ++s->frame_id;
-	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
-	if (s->gfx->StartFrame(s->gfx, &start) != CHANNEL_RC_OK)
-	{
-		wlog_error("session: StartFrame failed");
-		return -1;
-	}
-
-	size_t total = 0;
 	for (int i = 0; i < n; i++)
 	{
-		const wayrdp_rect r = s->rects[i];
+		const wayrdp_rect      r = o->rects[i];
 		RDPGFX_SURFACE_COMMAND cmd = {
-			.surfaceId = s->surface_id,
-			.codecId = s->eframes[i].codec_id,
+			.surfaceId = o->reg.surface_id,
+			.codecId = o->eframes[i].codec_id,
 			.format = PIXEL_FORMAT_BGRX32,
 			.left = (UINT32)r.x,
 			.top = (UINT32)r.y,
@@ -171,8 +228,8 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 			.bottom = (UINT32)(r.y + r.h),
 			.width = (UINT32)r.w,
 			.height = (UINT32)r.h,
-			.length = (UINT32)s->eframes[i].length,
-			.data = (BYTE*)s->eframes[i].data,
+			.length = (UINT32)o->eframes[i].length,
+			.data = (BYTE*)o->eframes[i].data,
 			.extra = NULL,
 		};
 		if (s->gfx->SurfaceCommand(s->gfx, &cmd) != CHANNEL_RC_OK)
@@ -180,68 +237,43 @@ static int tick_damage(wayrdp_session* s, const uint8_t* bgrx, int stride)
 			wlog_error("session: SurfaceCommand failed");
 			return -1;
 		}
-		total += s->eframes[i].length;
 	}
-
-	RDPGFX_END_FRAME_PDU end = { .frameId = fid };
-	if (s->gfx->EndFrame(s->gfx, &end) != CHANNEL_RC_OK)
-	{
-		wlog_error("session: EndFrame failed");
-		return -1;
-	}
-	if (fid % 60 == 0)
-		wlog_info("session: %u frames sent, last ack %u (%d rects, %zu bytes)", fid, s->last_ack, n,
-		          total);
-	return 0;
+	return n;
 }
 
-/* Full-frame path (AVC420 / Progressive): encode the whole surface and send it as
- * one SurfaceFrameCommand. Returns 0 sent, 1 no frame this tick (encoder still
- * buffering), <0 on error. */
-static int tick_full(wayrdp_session* s, const uint8_t* bgrx, int stride)
+/* Full-surface path (AVC420 / Progressive): encode this output's whole region and
+ * send it as one SurfaceCommand. Progressive still compresses only the changed tiles
+ * via `dmg`. Emits no frame markers. Returns 1 sent, 0 nothing (encoder buffering),
+ * <0 on error. */
+static int send_full(wayrdp_session* s, struct wayrdp_out* o, const uint8_t* bgrx, int stride,
+                     const wayrdp_rect* dmg, int n, int full)
 {
-	/* Pass the compositor's damage (plus any client RefreshRect regions) to the
-	 * encoder. Progressive compresses only the changed tiles (one stream, still one
-	 * full-surface SurfaceCommand); AVC420 ignores it. A forced repaint arrives as
-	 * full=1 (see grab) → whole surface. */
-	wayrdp_rect dmg[WAYRDP_MAX_DAMAGE_RECTS];
-	int         full = 0;
-	int         n = collect_damage(s, dmg, WAYRDP_MAX_DAMAGE_RECTS, &full);
-
 	wayrdp_encoded_frame frame;
-	int                  rc = wayrdp_encoder_frame(s->enc, bgrx, stride, dmg, n, full, &frame);
+	int rc = wayrdp_encoder_frame(o->enc, slice(bgrx, stride, &o->reg), stride, dmg, n, full,
+	                              &frame);
 	if (rc != 0)
-		return rc > 0 ? 1 : -1; /* >0: encoder produced no new data (pipeline warmup) */
-
-	const uint32_t fid = ++s->frame_id;
+		return rc > 0 ? 0 : -1; /* >0: encoder produced no new data (pipeline warmup) */
 
 	RDPGFX_SURFACE_COMMAND cmd = {
-		.surfaceId = s->surface_id,
+		.surfaceId = o->reg.surface_id,
 		.codecId = frame.codec_id,
 		.format = PIXEL_FORMAT_BGRX32,
 		.left = 0,
 		.top = 0,
-		.right = (UINT32)s->width,
-		.bottom = (UINT32)s->height,
-		.width = (UINT32)s->width,
-		.height = (UINT32)s->height,
+		.right = (UINT32)o->reg.w,
+		.bottom = (UINT32)o->reg.h,
+		.width = (UINT32)o->reg.w,
+		.height = (UINT32)o->reg.h,
 		.length = (UINT32)frame.length,
 		.data = (BYTE*)frame.data,
 		.extra = frame.extra, /* &RDPGFX_AVC420_BITMAP_STREAM for AVC420 */
 	};
-	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
-	RDPGFX_END_FRAME_PDU   end = { .frameId = fid };
-
-	UINT err = s->gfx->SurfaceFrameCommand(s->gfx, &cmd, &start, &end);
-	if (err != CHANNEL_RC_OK)
+	if (s->gfx->SurfaceCommand(s->gfx, &cmd) != CHANNEL_RC_OK)
 	{
-		wlog_error("session: SurfaceFrameCommand failed (0x%08X)", err);
+		wlog_error("session: SurfaceCommand failed");
 		return -1;
 	}
-	if (fid % 60 == 0)
-		wlog_info("session: %u frames sent, last ack %u (%u bytes/frame)", fid, s->last_ack,
-		          (unsigned)frame.length);
-	return 0;
+	return 1;
 }
 
 int wayrdp_session_tick(wayrdp_session* s)
@@ -281,14 +313,67 @@ int wayrdp_session_tick(wayrdp_session* s)
 	if (rc != 0)
 		return rc > 0 ? 1 : -1; /* >0: no new frame */
 
-	rc = s->rects ? tick_damage(s, bgrx, stride) : tick_full(s, bgrx, stride);
-	if (rc == 0 && s->need_initial)
+	wayrdp_rect dmg[WAYRDP_MAX_DAMAGE_RECTS];
+	int         full = 0;
+	int         ndmg = collect_damage(s, dmg, WAYRDP_MAX_DAMAGE_RECTS, &full);
+
+	/* Work out which outputs actually changed before opening a frame, so an idle
+	 * monitor costs nothing and a wholly idle tick sends no frame at all. */
+	wayrdp_rect ldmg[WAYRDP_MAX_SURFACES][WAYRDP_MAX_DAMAGE_RECTS];
+	int         ln[WAYRDP_MAX_SURFACES] = { 0 };
+	int         work = 0;
+	for (int i = 0; i < s->n_out; i++)
+	{
+		/* A single surface covers the whole capture, so this is an identity clip; with
+		 * one surface per monitor it drops the monitors the damage doesn't touch. */
+		ln[i] = local_damage(&s->out[i].reg, dmg, ndmg, ldmg[i], WAYRDP_MAX_DAMAGE_RECTS);
+		if (full || ln[i] > 0)
+			work++;
+	}
+	if (!work)
+		return 1; /* nothing changed on any monitor */
+
+	const uint32_t         fid = ++s->frame_id;
+	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
+	if (s->gfx->StartFrame(s->gfx, &start) != CHANNEL_RC_OK)
+	{
+		wlog_error("session: StartFrame failed");
+		return -1;
+	}
+
+	int sent = 0;
+	for (int i = 0; i < s->n_out; i++)
+	{
+		struct wayrdp_out* o = &s->out[i];
+		if (!full && ln[i] <= 0)
+			continue; /* this monitor is idle — no encode, no bytes */
+		int n = o->rects ? send_damage(s, o, bgrx, stride, ldmg[i], ln[i], full)
+		                 : send_full(s, o, bgrx, stride, ldmg[i], ln[i], full);
+		if (n < 0)
+			return -1;
+		sent += n;
+	}
+
+	RDPGFX_END_FRAME_PDU end = { .frameId = fid };
+	if (s->gfx->EndFrame(s->gfx, &end) != CHANNEL_RC_OK)
+	{
+		wlog_error("session: EndFrame failed");
+		return -1;
+	}
+
+	if (sent == 0)
+		return 1; /* encoders still buffering (AVC warmup) — frame carried nothing */
+
+	if (fid % 60 == 0)
+		wlog_info("session: %u frames sent, last ack %u (%d surface commands)", fid, s->last_ack,
+		          sent);
+	if (s->need_initial)
 	{
 		s->need_initial = 0; /* a frame went out — stop forcing */
 		wlog_info("session: initial full frame delivered (%u ms after session start)",
 		          now_ms() - s->start_ms);
 	}
-	return rc;
+	return 0;
 }
 
 void wayrdp_session_ack(wayrdp_session* s, uint32_t frame_id)
@@ -333,8 +418,7 @@ void wayrdp_session_stop(wayrdp_session* s)
 {
 	if (!s)
 		return;
-	free(s->rects);
-	free(s->eframes);
-	wayrdp_encoder_close(s->enc);
+	for (int i = 0; i < s->n_out; i++)
+		out_close(&s->out[i]);
 	free(s);
 }

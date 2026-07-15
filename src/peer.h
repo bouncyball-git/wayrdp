@@ -43,7 +43,11 @@ typedef struct
 	BOOL                 resize_requested; /* DesktopResize to capture size issued */
 	BOOL                 resizing;         /* following a host resolution change; the GFX
 	                                        * surface is rebuilt on the next reactivation */
-	UINT16               surface_id;
+	UINT16               surface_id; /* base/first surface id */
+	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
+	 * when the grab is the whole multi-output desktop (filled by wayrdp_gfx_*). */
+	wayrdp_surface_region surfaces[WAYRDP_MAX_SURFACES];
+	int                   n_surfaces;
 	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
 	wayrdp_codec         codec;        /* negotiated codec (set at CapsConfirm) */
 	wayrdp_codec_pref    codec_pref;   /* operator preference (from params) */

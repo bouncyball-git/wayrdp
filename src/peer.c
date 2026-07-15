@@ -719,9 +719,9 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		 * device is brought up alongside it (input is best-effort). */
 		if (ctx->caps_ready && !ctx->session && params->capture)
 		{
-			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surface_id,
-			                                    ctx->codec, params->h264_bitrate_kbps,
-			                                    ctx->h264_encoder);
+			ctx->session = wayrdp_session_start(params->capture, ctx->gfx, ctx->surfaces,
+			                                    ctx->n_surfaces, ctx->codec,
+			                                    params->h264_bitrate_kbps, ctx->h264_encoder);
 			wayrdp_capture_info    cinfo;
 			wayrdp_input_geometry  geom;
 			wayrdp_capture_info_get(params->capture, &cinfo);

@@ -14,11 +14,24 @@
 
 typedef struct wayrdp_session wayrdp_session;
 
-/* Start streaming the capture to surface `surface_id` on `gfx` using `codec`
- * (falls back to Progressive if AVC420 can't be opened). Neither cap nor gfx is
- * owned. Returns NULL on failure. */
+/* Max surfaces we stream to (one per monitor when the grab is the whole desktop). */
+#define WAYRDP_MAX_SURFACES 16
+
+/* One GFX surface and the region of the capture it shows. A single-output grab uses
+ * one region covering the whole capture; a whole-desktop grab uses one per monitor,
+ * so an idle monitor costs no encode at all. */
+typedef struct
+{
+	uint16_t surface_id;
+	int      x, y, w, h; /* region within the capture buffer */
+} wayrdp_surface_region;
+
+/* Start streaming the capture to `n_regions` surfaces on `gfx` using `codec` (falls
+ * back to Progressive if AVC420 can't be opened). Each region gets its own encoder
+ * sized to it. Neither cap nor gfx is owned. Returns NULL on failure. */
 wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* gfx,
-                                     uint16_t surface_id, wayrdp_codec codec, int bitrate_kbps,
+                                     const wayrdp_surface_region* regions, int n_regions,
+                                     wayrdp_codec codec, int bitrate_kbps,
                                      wayrdp_h264_encoder h264_enc);
 
 /* Grab + encode + send one frame. Returns 0 if a frame was sent, >0 if there
