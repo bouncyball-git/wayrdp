@@ -5,9 +5,88 @@
 
 #include <winpr/wtsapi.h>
 
+#include "display.h"
 #include "encode/h264.h"
 #include "gfx.h"
 #include "log.h"
+
+/* When the surface covers the whole multi-output desktop, describe the real monitor
+ * layout so a multimon-aware client can map each server screen onto one of its own
+ * (per-monitor fullscreen, correct boundaries) instead of seeing one giant screen.
+ *
+ * The primary keeps its TRUE position: server→client layouts are in surface space
+ * (0..w-1), so a centre primary at a non-zero offset is normal — Windows emits
+ * exactly this for a centre-primary setup. Only the client→server layout requires the
+ * primary at the origin.
+ *
+ * Returns the monitor count (>1 on success), or 0 to keep the single-monitor layout. */
+static UINT32 build_monitor_layout(UINT32 w, UINT32 h, MONITOR_DEF* out, int max)
+{
+	wayrdp_display disp[WAYRDP_DISPLAY_MAX];
+	int            nd = wayrdp_display_list(disp, WAYRDP_DISPLAY_MAX);
+	if (nd <= 1)
+		return 0;
+
+	/* Only describe a layout when the surface really is the whole desktop bbox. */
+	int bw = 0, bh = 0;
+	for (int i = 0; i < nd; i++)
+	{
+		if (!disp[i].enabled)
+			continue;
+		if (disp[i].x + disp[i].w > bw)
+			bw = disp[i].x + disp[i].w;
+		if (disp[i].y + disp[i].h > bh)
+			bh = disp[i].y + disp[i].h;
+	}
+	if (bw != (int)w || bh != (int)h)
+		return 0; /* single-output grab (or a mismatch) — not a desktop layout */
+
+	UINT32 n = 0;
+	for (int i = 0; i < nd && n < (UINT32)max; i++)
+	{
+		if (!disp[i].enabled)
+			continue;
+		out[n].left = disp[i].x;
+		out[n].top = disp[i].y;
+		out[n].right = disp[i].x + disp[i].w - 1; /* inclusive */
+		out[n].bottom = disp[i].y + disp[i].h - 1;
+		out[n].flags = disp[i].primary ? MONITOR_PRIMARY : 0;
+		n++;
+	}
+	if (n <= 1)
+		return 0;
+
+	/* kscreen lists outputs by id, so order the array by position (top, then left) —
+	 * deterministic, and matches the physical arrangement. */
+	for (UINT32 i = 1; i < n; i++)
+	{
+		MONITOR_DEF key = out[i];
+		UINT32      j = i;
+		while (j > 0 && (out[j - 1].top > key.top ||
+		                 (out[j - 1].top == key.top && out[j - 1].left > key.left)))
+		{
+			out[j] = out[j - 1];
+			j--;
+		}
+		out[j] = key;
+	}
+
+	/* RDP requires exactly one primary: drop duplicates, and if the compositor
+	 * reported none, fall back to the first output. */
+	int seen_primary = 0;
+	for (UINT32 i = 0; i < n; i++)
+	{
+		if (!(out[i].flags & MONITOR_PRIMARY))
+			continue;
+		if (seen_primary)
+			out[i].flags &= (UINT32)~MONITOR_PRIMARY;
+		else
+			seen_primary = 1;
+	}
+	if (!seen_primary)
+		out[0].flags |= MONITOR_PRIMARY;
+	return n;
+}
 
 /* Build the GFX surface after caps are confirmed: ResetGraphics + CreateSurface +
  * MapSurfaceToOutput, sized to the client desktop. MONITOR_DEF coordinates are
@@ -23,18 +102,32 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 	const UINT32 h = ctx->cap_h > 0 ? (UINT32)ctx->cap_h
 	                                : freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
 
-	MONITOR_DEF monitor = {
+	MONITOR_DEF single = {
 		.left = 0,
 		.top = 0,
 		.right = (INT32)w - 1,
 		.bottom = (INT32)h - 1,
 		.flags = MONITOR_PRIMARY,
 	};
+	MONITOR_DEF  mons[WAYRDP_DISPLAY_MAX];
+	MONITOR_DEF* defs = &single;
+	UINT32       count = build_monitor_layout(w, h, mons, WAYRDP_DISPLAY_MAX);
+	if (count > 1)
+	{
+		defs = mons;
+		for (UINT32 i = 0; i < count; i++)
+			wlog_info("gfx: monitor %u: (%d,%d)-(%d,%d)%s", i, mons[i].left, mons[i].top,
+			          mons[i].right, mons[i].bottom,
+			          (mons[i].flags & MONITOR_PRIMARY) ? " [primary]" : "");
+	}
+	else
+		count = 1;
+
 	RDPGFX_RESET_GRAPHICS_PDU reset = {
 		.width = w,
 		.height = h,
-		.monitorCount = 1,
-		.monitorDefArray = &monitor,
+		.monitorCount = count,
+		.monitorDefArray = defs,
 	};
 	if (gfx->ResetGraphics(gfx, &reset) != CHANNEL_RC_OK)
 	{
@@ -66,8 +159,9 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 		return FALSE;
 	}
 
-	wlog_info("gfx: surface %u created %" PRIu32 "x%" PRIu32 ", mapped to output",
-	          ctx->surface_id, w, h);
+	wlog_info("gfx: surface %u created %" PRIu32 "x%" PRIu32 ", mapped to output (%" PRIu32
+	          " monitor%s)",
+	          ctx->surface_id, w, h, count, count == 1 ? "" : "s");
 	return TRUE;
 }
 
