@@ -18,6 +18,13 @@ BOOL wayrdp_gfx_open(wayrdp_peer_context* ctx);
  * client has reactivated at the new desktop size. */
 BOOL wayrdp_gfx_resize(wayrdp_peer_context* ctx);
 
+/* Recompute the streamed view for ctx->view_mode against a capw x caph capture:
+ * fills ctx->surfaces/n_surfaces (regions in capture coords), the view origin
+ * (ctx->view_x/y) and the client desktop size (ctx->cap_w/cap_h). view_mode 0 = the
+ * whole desktop (one surface per monitor); 1..N = cropped to that monitor. An
+ * out-of-range monitor falls back to the whole desktop. */
+void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph);
+
 /* Tear down the RDPGFX server context. */
 void wayrdp_gfx_uninit(wayrdp_peer_context* ctx);
 

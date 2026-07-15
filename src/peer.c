@@ -40,6 +40,8 @@ static BOOL peer_context_new(freerdp_peer* client, rdpContext* ctx)
 {
 	wayrdp_peer_context* c = (wayrdp_peer_context*)ctx;
 
+	c->view_pending = -1; /* no view switch requested (0 is a valid view: whole desktop) */
+
 	c->vcm = WTSOpenServerA((LPSTR)client->context);
 	if (!c->vcm || c->vcm == INVALID_HANDLE_VALUE)
 	{
@@ -148,9 +150,27 @@ static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* iden
 static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 {
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)input->context;
+	const BOOL           ext = (flags & KBD_FLAGS_EXTENDED) != 0;
+	const BOOL           down = (flags & KBD_FLAGS_RELEASE) == 0;
+
+	/* Track Ctrl/Alt (both sides: the extended flag distinguishes right from left, but
+	 * either counts) so we can spot the view-switch chord. */
+	if (code == 0x1D)
+		ctx->mod_ctrl = down;
+	else if (code == 0x38)
+		ctx->mod_alt = down;
+
+	/* Ctrl+Alt+1..9 shows that monitor, Ctrl+Alt+0 the whole desktop. Swallowed — it
+	 * is a server-side view switch and must never reach the session. Scancodes:
+	 * 0x02='1' … 0x0A='9', 0x0B='0'. */
+	if (down && ctx->mod_ctrl && ctx->mod_alt && !ext && code >= 0x02 && code <= 0x0B)
+	{
+		ctx->view_pending = (code == 0x0B) ? 0 : (code - 0x01);
+		return TRUE;
+	}
+
 	if (ctx->input)
-		wayrdp_input_key(ctx->input, code, (flags & KBD_FLAGS_EXTENDED) != 0,
-		                 (flags & KBD_FLAGS_RELEASE) == 0);
+		wayrdp_input_key(ctx->input, code, ext, down);
 	return TRUE;
 }
 
@@ -300,8 +320,7 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	{
 		wayrdp_capture_info info;
 		wayrdp_capture_info_get(params->capture, &info);
-		ctx->cap_w = info.width;
-		ctx->cap_h = info.height;
+		wayrdp_gfx_set_view(ctx, info.width, info.height); /* → surfaces + cap_w/cap_h */
 	}
 
 	wlog_info("peer: %s connected, desktop %" PRIu32 "x%" PRIu32 "x%" PRIu32, client->hostname,
@@ -378,8 +397,8 @@ static void peer_begin_resize(freerdp_peer* client, wayrdp_peer_context* ctx,
                               const wayrdp_capture_info* ci)
 {
 	rdpSettings* settings = client->context->settings;
-	wlog_info("peer: host display resized %dx%d -> %dx%d, following", ctx->cap_w, ctx->cap_h,
-	          ci->width, ci->height);
+	wlog_info("peer: rebuilding stream (capture %dx%d, view %d)", ci->width, ci->height,
+	          ctx->view_mode);
 
 	if (ctx->session)
 	{
@@ -392,10 +411,9 @@ static void peer_begin_resize(freerdp_peer* client, wayrdp_peer_context* ctx,
 		ctx->input = NULL;
 	}
 
-	ctx->cap_w = ci->width;
-	ctx->cap_h = ci->height;
-	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ci->width);
-	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ci->height);
+	wayrdp_gfx_set_view(ctx, ci->width, ci->height); /* view → surfaces + cap_w/cap_h */
+	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ctx->cap_w);
+	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ctx->cap_h);
 
 	ctx->caps_ready = FALSE;       /* the surface is stale until rebuilt post-reactivation */
 	ctx->resizing = TRUE;          /* peer_activate rebuilds the surface + re-arms caps_ready */
@@ -710,8 +728,24 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		{
 			wayrdp_capture_info ci;
 			wayrdp_capture_info_get(params->capture, &ci);
-			if (ci.width > 0 && (ci.width != ctx->cap_w || ci.height != ctx->cap_h))
+			/* A monitor that doesn't exist (Ctrl+Alt+4 on a 3-monitor desktop, or any
+			 * crop of a single-output grab) must be ignored — otherwise set_view would
+			 * fall back to the whole desktop and yank the user off their monitor. */
+			if (ctx->view_pending > 0 &&
+			    (ctx->n_monitors <= 1 || ctx->view_pending > ctx->n_monitors))
+			{
+				wlog_info("peer: ignoring view switch to monitor %d (%d available)",
+				          ctx->view_pending, ctx->n_monitors);
+				ctx->view_pending = -1;
+			}
+			const int want = (ctx->view_pending >= 0) ? ctx->view_pending : ctx->view_mode;
+			if (ci.width > 0 && (ci.width != ctx->capture_w || ci.height != ctx->capture_h ||
+			                     want != ctx->view_mode))
+			{
+				ctx->view_mode = want; /* Ctrl+Alt+<n> switch, or follow a host resize */
+				ctx->view_pending = -1;
 				peer_begin_resize(client, ctx, &ci);
+			}
 		}
 
 		/* Once GFX is ready, start the capture→encode→send session and push a
@@ -726,6 +760,14 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wayrdp_input_geometry  geom;
 			wayrdp_capture_info_get(params->capture, &cinfo);
 			wayrdp_pointer_geometry(&cinfo, &geom);
+			/* The client sees only the view, so its coords are view-relative: shift the
+			 * target area by the view origin and size it to the view. */
+			geom.out_x += ctx->view_x;
+			geom.out_y += ctx->view_y;
+			geom.out_w = ctx->cap_w;
+			geom.out_h = ctx->cap_h;
+			geom.surface_w = ctx->cap_w;
+			geom.surface_h = ctx->cap_h;
 			ctx->input = wayrdp_input_open(&geom);
 		}
 		/* No capture (yet): paint a status notice so the client sees what's happening

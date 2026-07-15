@@ -88,9 +88,66 @@ static UINT32 build_monitor_layout(UINT32 w, UINT32 h, MONITOR_DEF* out, int max
 	return n;
 }
 
-/* Build the GFX surface after caps are confirmed: ResetGraphics + CreateSurface +
- * MapSurfaceToOutput, sized to the client desktop. MONITOR_DEF coordinates are
- * inclusive (right = width - 1), matching FreeRDP. */
+void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
+{
+	MONITOR_DEF  mons[WAYRDP_DISPLAY_MAX];
+	const UINT32 n = build_monitor_layout((UINT32)capw, (UINT32)caph, mons, WAYRDP_DISPLAY_MAX);
+
+	ctx->capture_w = capw; /* host-resize detection compares against this, not the view */
+	ctx->capture_h = caph;
+	ctx->n_monitors = (n > 1) ? (int)n : 1; /* what Ctrl+Alt+<n> may select */
+
+	/* Crop to a single monitor. */
+	if (ctx->view_mode > 0 && n > 1 && ctx->view_mode <= (int)n)
+	{
+		const MONITOR_DEF* m = &mons[ctx->view_mode - 1];
+		const int          mw = m->right - m->left + 1;
+		const int          mh = m->bottom - m->top + 1;
+		ctx->view_x = m->left;
+		ctx->view_y = m->top;
+		ctx->cap_w = mw;
+		ctx->cap_h = mh;
+		ctx->surfaces[0] = (wayrdp_surface_region){
+			.surface_id = ctx->surface_id, .x = m->left, .y = m->top, .w = mw, .h = mh,
+		};
+		ctx->n_surfaces = 1;
+		wlog_info("gfx: view = monitor %d (%d,%d) %dx%d", ctx->view_mode, m->left, m->top, mw, mh);
+		return;
+	}
+
+	/* Whole desktop: one surface per monitor (idle ones cost no encode), or a single
+	 * surface for a single-output grab. */
+	ctx->view_mode = 0;
+	ctx->view_x = 0;
+	ctx->view_y = 0;
+	ctx->cap_w = capw;
+	ctx->cap_h = caph;
+	if (n > 1)
+	{
+		for (UINT32 i = 0; i < n; i++)
+			ctx->surfaces[i] = (wayrdp_surface_region){
+				.surface_id = (UINT16)(ctx->surface_id + i),
+				.x = mons[i].left,
+				.y = mons[i].top,
+				.w = mons[i].right - mons[i].left + 1,
+				.h = mons[i].bottom - mons[i].top + 1,
+			};
+		ctx->n_surfaces = (int)n;
+	}
+	else
+	{
+		ctx->surfaces[0] = (wayrdp_surface_region){
+			.surface_id = ctx->surface_id, .x = 0, .y = 0, .w = capw, .h = caph,
+		};
+		ctx->n_surfaces = 1;
+	}
+	wlog_info("gfx: view = whole desktop %dx%d (%d surface%s)", capw, caph, ctx->n_surfaces,
+	          ctx->n_surfaces == 1 ? "" : "s");
+}
+
+/* Build the GFX surface(s) after caps are confirmed: ResetGraphics + CreateSurface +
+ * MapSurfaceToOutput for the current view. MONITOR_DEF coordinates are inclusive
+ * (right = width - 1), matching FreeRDP. */
 static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 {
 	RdpgfxServerContext* gfx = ctx->gfx;
@@ -111,17 +168,22 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 	};
 	MONITOR_DEF  mons[WAYRDP_DISPLAY_MAX];
 	MONITOR_DEF* defs = &single;
-	UINT32       count = build_monitor_layout(w, h, mons, WAYRDP_DISPLAY_MAX);
-	if (count > 1)
+	UINT32       count = 1;
+	/* Only the whole-desktop view describes several monitors; a cropped view is a
+	 * plain single-monitor desktop from the client's point of view. */
+	if (ctx->view_mode == 0)
 	{
-		defs = mons;
-		for (UINT32 i = 0; i < count; i++)
-			wlog_info("gfx: monitor %u: (%d,%d)-(%d,%d)%s", i, mons[i].left, mons[i].top,
-			          mons[i].right, mons[i].bottom,
-			          (mons[i].flags & MONITOR_PRIMARY) ? " [primary]" : "");
+		UINT32 n = build_monitor_layout(w, h, mons, WAYRDP_DISPLAY_MAX);
+		if (n > 1)
+		{
+			defs = mons;
+			count = n;
+			for (UINT32 i = 0; i < count; i++)
+				wlog_info("gfx: monitor %u: (%d,%d)-(%d,%d)%s", i, mons[i].left, mons[i].top,
+				          mons[i].right, mons[i].bottom,
+				          (mons[i].flags & MONITOR_PRIMARY) ? " [primary]" : "");
+		}
 	}
-	else
-		count = 1;
 
 	RDPGFX_RESET_GRAPHICS_PDU reset = {
 		.width = w,
@@ -135,21 +197,18 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 		return FALSE;
 	}
 
-	/* One surface per monitor when we're streaming the whole desktop: each is mapped to
-	 * its monitor's origin, so the session can skip encoding a monitor that didn't
-	 * change. A single-output grab keeps exactly one surface covering the capture. */
-	ctx->n_surfaces = 0;
-	for (UINT32 i = 0; i < count; i++)
+	/* Create the surfaces wayrdp_gfx_set_view() decided on: one per monitor for the
+	 * whole-desktop view (so an idle monitor costs no encode), or exactly one for a
+	 * cropped view. Output origins are relative to the view. */
+	for (int i = 0; i < ctx->n_surfaces; i++)
 	{
-		const UINT16 sid = (UINT16)(ctx->surface_id + i);
-		const INT32  mx = defs[i].left, my = defs[i].top;
-		const UINT16 mw = (UINT16)(defs[i].right - defs[i].left + 1); /* rects are inclusive */
-		const UINT16 mh = (UINT16)(defs[i].bottom - defs[i].top + 1);
+		const wayrdp_surface_region* s = &ctx->surfaces[i];
+		const UINT16                 sid = s->surface_id;
 
 		RDPGFX_CREATE_SURFACE_PDU create = {
 			.surfaceId = sid,
-			.width = mw,
-			.height = mh,
+			.width = (UINT16)s->w,
+			.height = (UINT16)s->h,
 			.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888,
 		};
 		if (gfx->CreateSurface(gfx, &create) != CHANNEL_RC_OK)
@@ -161,22 +220,19 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 		RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map = {
 			.surfaceId = sid,
 			.reserved = 0,
-			.outputOriginX = (UINT32)mx,
-			.outputOriginY = (UINT32)my,
+			.outputOriginX = (UINT32)(s->x - ctx->view_x),
+			.outputOriginY = (UINT32)(s->y - ctx->view_y),
 		};
 		if (gfx->MapSurfaceToOutput(gfx, &map) != CHANNEL_RC_OK)
 		{
 			wlog_error("gfx: MapSurfaceToOutput %u failed", sid);
 			return FALSE;
 		}
-		ctx->surfaces[ctx->n_surfaces++] = (wayrdp_surface_region){
-			.surface_id = sid, .x = mx, .y = my, .w = mw, .h = mh,
-		};
 	}
 
-	wlog_info("gfx: %" PRIu32 " surface%s created for %" PRIu32 "x%" PRIu32 " (%" PRIu32
-	          " monitor%s), mapped to output",
-	          count, count == 1 ? "" : "s", w, h, count, count == 1 ? "" : "s");
+	wlog_info("gfx: %d surface%s created for %" PRIu32 "x%" PRIu32 " (%" PRIu32 " monitor%s)",
+	          ctx->n_surfaces, ctx->n_surfaces == 1 ? "" : "s", w, h, count,
+	          count == 1 ? "" : "s");
 	return TRUE;
 }
 

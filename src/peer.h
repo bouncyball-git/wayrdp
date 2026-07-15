@@ -43,12 +43,21 @@ typedef struct
 	BOOL                 resize_requested; /* DesktopResize to capture size issued */
 	BOOL                 resizing;         /* following a host resolution change; the GFX
 	                                        * surface is rebuilt on the next reactivation */
+	/* Which monitor the client is shown: 0 = the whole desktop (one surface per
+	 * monitor), 1..N = cropped to that monitor. Switched live by Ctrl+Alt+<n> — the
+	 * capture is unchanged, we just stream a different region and resize the client. */
+	int                  view_mode;
+	int                  view_pending; /* hotkey request; -1 = none */
+	int                  view_x, view_y; /* view origin within the capture */
+	int                  n_monitors;     /* monitors in the capture (1 = nothing to crop) */
+	int                  mod_ctrl, mod_alt; /* modifier state, for the switch hotkey */
 	UINT16               surface_id; /* base/first surface id */
 	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
 	 * when the grab is the whole multi-output desktop (filled by wayrdp_gfx_*). */
 	wayrdp_surface_region surfaces[WAYRDP_MAX_SURFACES];
 	int                   n_surfaces;
-	int                  cap_w, cap_h; /* capture dimensions (0 if no capture) */
+	int                  cap_w, cap_h;         /* VIEW size = the client desktop (0 if none) */
+	int                  capture_w, capture_h; /* full capture size, for host-resize detection */
 	wayrdp_codec         codec;        /* negotiated codec (set at CapsConfirm) */
 	wayrdp_codec_pref    codec_pref;   /* operator preference (from params) */
 	wayrdp_h264_encoder  h264_encoder; /* AVC420 backend preference (from params) */
