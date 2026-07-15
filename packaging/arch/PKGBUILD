@@ -4,6 +4,10 @@
 # packaging/arch/). Produce a package with `./build.sh pkg` from the repo root,
 # or `makepkg -f` from this directory. Install: sudo pacman -U wayrdp-*.pkg.tar.zst
 pkgname=wayrdp
+# Derived from project(wayrdp VERSION ...) in CMakeLists.txt — the single source of
+# truth; never edit it here. makepkg calls pkgver() and rewrites the value below.
+# (An Arch pkgver may not contain '-', so the "-dev" suffix the binary reports is not
+# part of it.)
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Wayland-native, single-session RDP server (libfreerdp + xdg-desktop-portal/PipeWire)"
@@ -13,6 +17,11 @@ license=('custom')
 depends=('freerdp' 'pipewire' 'ffmpeg' 'pam' 'systemd-libs')
 makedepends=('cmake' 'pkgconf')
 install="$pkgname.install"
+
+pkgver() {
+	cd "$startdir/../.."
+	sed -n 's/^project(wayrdp VERSION \([0-9.]\{1,\}\).*/\1/p' CMakeLists.txt
+}
 
 build() {
 	cd "$startdir/../.."

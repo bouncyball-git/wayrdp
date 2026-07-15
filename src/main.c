@@ -27,7 +27,13 @@
 #include "input/pointer.h"
 #endif
 
-#define WAYRDP_VERSION      "0.1.0-dev"
+/* Defined by the build from the version in CMakeLists.txt — the single source of
+ * truth. Deliberately no fallback literal here: a second copy is exactly what let the
+ * binary and the package version drift apart. */
+#ifndef WAYRDP_VERSION
+#error "WAYRDP_VERSION must be defined by the build (see CMakeLists.txt)"
+#endif
+
 #define WAYRDP_DEFAULT_PORT 3389
 
 static volatile sig_atomic_t g_stop = 0;

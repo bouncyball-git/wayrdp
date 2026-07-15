@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
-project(wayrdp C)
+
+# The single source of truth for the version. project() sets PROJECT_VERSION; the
+# suffix marks unreleased builds and is compiled into the binary (--version / the
+# startup log). packaging/arch/PKGBUILD derives its pkgver from the project() line
+# below — an Arch pkgver may not contain '-', so it uses PROJECT_VERSION without the
+# suffix. Bump the version here and nowhere else; clear the suffix for a release.
+project(wayrdp VERSION 1.0.0 LANGUAGES C)
+set(WAYRDP_VERSION_SUFFIX "-dev" CACHE STRING "Version suffix for unreleased builds (empty for a release)")
+set(WAYRDP_VERSION "${PROJECT_VERSION}${WAYRDP_VERSION_SUFFIX}")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -132,5 +140,6 @@ target_link_libraries(wayrdp PRIVATE PkgConfig::RDP PkgConfig::PIPEWIRE PkgConfi
 	PkgConfig::AVCODEC PkgConfig::WAYLAND ${PAM_LIBRARY} Threads::Threads)
 # SPA's POD macros type-pun; PipeWire builds with this and so must we.
 target_compile_options(wayrdp PRIVATE -fno-strict-aliasing)
+target_compile_definitions(wayrdp PRIVATE WAYRDP_VERSION="${WAYRDP_VERSION}")
 
 install(TARGETS wayrdp RUNTIME DESTINATION bin)
