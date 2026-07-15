@@ -18,10 +18,15 @@ struct wayrdp_capture
 	wayrdp_capture_info info;
 };
 
-/* Pick which display's saved token to restore, in priority order: the configured
- * prefer_uuid, then the primary output, then any enabled+connected one. Returns a
- * malloc'd token (caller frees) and sets *chosen to the matched display, or NULL for
- * none (→ interactive picker). */
+/* The user can grant the portal a whole-desktop grab rather than a single output.
+ * That has no display uuid, so it is stored under this synthetic key. */
+#define WAYRDP_TOKEN_KEY_DESKTOP "full-desktop"
+
+/* Pick which saved token to restore, in priority order: the configured prefer_uuid,
+ * then the primary output, then any enabled+connected one, and finally a saved
+ * whole-desktop grab. Returns a malloc'd token (caller frees) and sets *chosen to the
+ * matched display (NULL for the whole-desktop token, or when nothing is found → the
+ * interactive picker). */
 static char* pick_restore_token(const char* token_path, const char* prefer_uuid,
                                 const wayrdp_display* disp, int nd, const wayrdp_display** chosen)
 {
@@ -48,7 +53,24 @@ static char* pick_restore_token(const char* token_path, const char* prefer_uuid,
 			}
 		}
 	}
-	return NULL;
+	/* No per-display token — fall back to a previously saved whole-desktop grab. */
+	return wayrdp_token_get(token_path, WAYRDP_TOKEN_KEY_DESKTOP);
+}
+
+/* Bounding box of the enabled outputs (the whole logical desktop). */
+static void desktop_bbox(const wayrdp_display* disp, int nd, int* w, int* h)
+{
+	*w = 0;
+	*h = 0;
+	for (int i = 0; i < nd; i++)
+	{
+		if (!disp[i].enabled)
+			continue;
+		if (disp[i].x + disp[i].w > *w)
+			*w = disp[i].x + disp[i].w;
+		if (disp[i].y + disp[i].h > *h)
+			*h = disp[i].y + disp[i].h;
+	}
 }
 
 wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_uuid)
@@ -70,8 +92,10 @@ wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_u
 		wayrdp_display_label(chosen, lbl, sizeof(lbl));
 		wlog_info("capture: restoring saved display [%s]", lbl);
 	}
+	else if (restore_tok)
+		wlog_info("capture: restoring saved whole-desktop grab");
 	else
-		wlog_info("capture: no saved token for a current display — interactive selection needed");
+		wlog_info("capture: no saved token — interactive selection needed");
 
 	wayrdp_portal_stream st = { 0 };
 	/* METADATA cursor mode: cursor stays out of the captured frame (no damage on
@@ -108,9 +132,10 @@ wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_u
 	          c->info.origin_x, c->info.origin_y, c->info.log_w, c->info.log_h,
 	          st.have_geom ? "" : " (no portal geometry)");
 
-	/* Persist the refreshed restore token under the captured display's uuid. Map the
-	 * captured output to a display by logical position (unique per output); fall back
-	 * to the one we restored. */
+	/* Persist the refreshed restore token. Map the grab to a single display by logical
+	 * position (unique per output). If it doesn't match one output but covers the whole
+	 * multi-output desktop, it's a whole-desktop grab — record it as such under the
+	 * synthetic desktop key rather than mislabelling it as one monitor. */
 	if (token_path && st.restore_token[0])
 	{
 		const wayrdp_display* d = NULL;
@@ -121,17 +146,31 @@ wayrdp_capture* wayrdp_capture_open(const char* token_path, const char* prefer_u
 					d = &disp[i];
 					break;
 				}
-		if (!d)
-			d = chosen;
-		if (d)
+
+		int bw = 0, bh = 0;
+		desktop_bbox(disp, nd < 0 ? 0 : nd, &bw, &bh);
+		const int spans_desktop = (nd > 1 && bw > 0 && c->info.width == bw && c->info.height == bh);
+
+		char lbl[160];
+		if (!d && spans_desktop)
 		{
-			char lbl[160];
-			wayrdp_display_label(d, lbl, sizeof(lbl));
-			if (wayrdp_token_put(token_path, d->uuid, st.restore_token, lbl) == 0)
+			snprintf(lbl, sizeof(lbl), "Full desktop %dx%d", bw, bh);
+			if (wayrdp_token_put(token_path, WAYRDP_TOKEN_KEY_DESKTOP, st.restore_token, lbl) == 0)
 				wlog_info("capture: saved restore token for [%s]", lbl);
 		}
 		else
-			wlog_warn("capture: captured output not matched to a display — token not saved");
+		{
+			if (!d)
+				d = chosen; /* portal gave no geometry — assume the output we restored */
+			if (d)
+			{
+				wayrdp_display_label(d, lbl, sizeof(lbl));
+				if (wayrdp_token_put(token_path, d->uuid, st.restore_token, lbl) == 0)
+					wlog_info("capture: saved restore token for [%s]", lbl);
+			}
+			else
+				wlog_warn("capture: captured output not matched to a display — token not saved");
+		}
 	}
 
 	return c;
