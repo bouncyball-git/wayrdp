@@ -55,6 +55,7 @@ if(WAYRDP_FUZZ)
 		else()
 			list(APPEND src src/input/pointer.c)
 		endif()
+		list(APPEND src src/log.c) # wlog_* implementation for the parser sources
 		add_executable(fuzz_${fz} ${src})
 		target_include_directories(fuzz_${fz} PRIVATE src)
 		target_compile_options(fuzz_${fz} PRIVATE -fsanitize=fuzzer,address,undefined -g)
@@ -115,6 +116,7 @@ add_executable(wayrdp
 	src/gfx.c
 	src/session.c
 	src/notice.c
+	src/log.c
 	src/display.c
 	src/tokenstore.c
 	src/auth.c

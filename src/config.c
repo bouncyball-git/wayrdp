@@ -14,6 +14,8 @@ static char s_capdisplay[64];
 static char s_pam[128];
 static char s_ntlm[1024];
 static char s_log[1024];
+static char s_loglevel[16];
+static char s_syslogfac[16];
 static char s_allow[32][256];
 static int  s_allow_used;
 
@@ -93,6 +95,12 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->audio = parse_bool(val);
 	else if (strcmp(key, "log") == 0)
 		cfg->log_path = stash(s_log, sizeof(s_log), val);
+	else if (strcmp(key, "syslog") == 0)
+		cfg->use_syslog = parse_bool(val);
+	else if (strcmp(key, "log-level") == 0)
+		cfg->log_level = stash(s_loglevel, sizeof(s_loglevel), val);
+	else if (strcmp(key, "syslog-facility") == 0)
+		cfg->syslog_facility = stash(s_syslogfac, sizeof(s_syslogfac), val);
 	else if (strcmp(key, "allow-user") == 0)
 	{
 		if (*allow_n < allow_cap - 1 && s_allow_used < (int)(sizeof(s_allow) / sizeof(s_allow[0])))

@@ -12,6 +12,9 @@ typedef struct
 	const char* token_path;      /* portal restore-token cache path */
 	const char* capture_display; /* preferred display UUID to capture (NULL = auto) */
 	const char* log_path;   /* if set, redirect stderr (our log + FreeRDP WLog) here */
+	int         use_syslog; /* route wayrdp + FreeRDP messages to syslog(3)/journald */
+	const char* log_level;  /* minimum level: "info" (default), "warn", "error" */
+	const char* syslog_facility; /* syslog facility name: daemon (default), local0..7, ... */
 
 	/* Access control (see auth.h). */
 	const char* const* allow_users;   /* NULL-terminated allowlist (NULL = allow any) */

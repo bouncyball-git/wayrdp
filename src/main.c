@@ -11,6 +11,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <winpr/wlog.h>
+
 #include "config.h"
 #include "log.h"
 #include "server.h"
@@ -73,6 +75,12 @@ static void usage(const char* argv0)
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
 	       "  --log FILE         Append all logs (ours + FreeRDP's) to FILE instead of stderr\n"
+	       "  --syslog           Log to syslog/journald with real severities (for systemd;\n"
+	       "                     `journalctl -t wayrdp` / `journalctl -p warning` then work)\n"
+	       "  --log-level LVL    Minimum level: info (default), warn, error\n"
+	       "  --syslog-facility F  Syslog facility (implies --syslog): daemon (default), user,\n"
+	       "                     local0..local7, auth, authpriv, syslog. Use a localN facility\n"
+	       "                     plus one rsyslog rule to send wayrdp to its own file.\n"
 	       "  --allow-user USER  Allow this user to connect (repeatable; default: the running "
 	       "user)\n"
 	       "  --pam-service NAME PAM service name (default: wayrdp)\n"
@@ -661,6 +669,9 @@ int main(int argc, char** argv)
 		OPT_CODEC,
 		OPT_NO_AVC,
 		OPT_LOG,
+		OPT_SYSLOG,
+		OPT_LOG_LEVEL,
+		OPT_SYSLOG_FACILITY,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -682,6 +693,9 @@ int main(int argc, char** argv)
 		{ "codec", required_argument, NULL, OPT_CODEC },
 		{ "no-avc", no_argument, NULL, OPT_NO_AVC },
 		{ "log", required_argument, NULL, OPT_LOG },
+		{ "syslog", no_argument, NULL, OPT_SYSLOG },
+		{ "log-level", required_argument, NULL, OPT_LOG_LEVEL },
+		{ "syslog-facility", required_argument, NULL, OPT_SYSLOG_FACILITY },
 #ifdef WAYRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
@@ -790,6 +804,16 @@ int main(int argc, char** argv)
 			case OPT_LOG:
 				cfg.log_path = optarg;
 				break;
+			case OPT_SYSLOG:
+				cfg.use_syslog = 1;
+				break;
+			case OPT_LOG_LEVEL:
+				cfg.log_level = optarg;
+				break;
+			case OPT_SYSLOG_FACILITY:
+				cfg.syslog_facility = optarg;
+				cfg.use_syslog = 1; /* naming a facility implies --syslog */
+				break;
 #ifdef WAYRDP_DIAGNOSTICS
 			case OPT_CAPTURE_TEST:
 				capture_test = 1;
@@ -869,6 +893,40 @@ int main(int argc, char** argv)
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
+
+	/* Logging policy, before anything chatty runs. The threshold and the syslog
+	 * routing are applied to FreeRDP's WLog as well, so its output follows the same
+	 * rules as ours (journald gets real priorities under systemd). */
+	if (cfg.log_level && *cfg.log_level)
+	{
+		const int lvl = wlog_level_from_string(cfg.log_level);
+		if (lvl < 0)
+			wlog_warn("log-level '%s' unknown (use info|warn|error) — keeping everything",
+			          cfg.log_level);
+		else
+		{
+			wlog_set_level((wlog_lvl)lvl);
+			WLog_SetLogLevel(WLog_GetRoot(), lvl == WLOG_LVL_ERROR  ? WLOG_ERROR
+			                                 : lvl == WLOG_LVL_WARN ? WLOG_WARN
+			                                                        : WLOG_INFO);
+		}
+	}
+	if (cfg.use_syslog)
+	{
+		int fac = -1; /* -1 = LOG_DAEMON default */
+		if (cfg.syslog_facility && *cfg.syslog_facility)
+		{
+			fac = wlog_facility_from_string(cfg.syslog_facility);
+			if (fac < 0)
+				wlog_warn("syslog-facility '%s' unknown (use daemon|user|local0..7|auth|"
+				          "authpriv|syslog) — using daemon",
+				          cfg.syslog_facility);
+		}
+		wlog_use_syslog("wayrdp", fac);
+		if (!WLog_SetLogAppenderType(WLog_GetRoot(), WLOG_APPENDER_SYSLOG))
+			wlog_warn("syslog: FreeRDP's WLog could not switch appenders — its output stays "
+			          "on stderr");
+	}
 
 	if (cfg.log_path && *cfg.log_path && redirect_log(cfg.log_path) != 0)
 		fprintf(stdout, "warning: could not open log file '%s' — logging to stderr\n",

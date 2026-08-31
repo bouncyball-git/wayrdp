@@ -72,3 +72,15 @@ ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---
 # token = ~/.config/wayrdp/portal-token   # restore-token cache path
+
+# Route logs to syslog/journald with real severities (recommended under systemd:
+# `journalctl -t wayrdp` and priority filters then work). Default: stderr.
+# syslog = true
+
+# Minimum log level: info (default), warn, error.
+# log-level = info
+
+# Syslog facility (implies syslog = true): daemon (default), user, local0..local7,
+# auth, authpriv, syslog. Pick a localN facility to give wayrdp its own file, e.g.
+# with rsyslog:  /etc/rsyslog.d/30-wayrdp.conf  ->  local0.*  /var/log/wayrdp.log
+# syslog-facility = local0
