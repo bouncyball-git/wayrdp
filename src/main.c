@@ -40,11 +40,61 @@
 
 static volatile sig_atomic_t g_stop = 0;
 
+/* wayrdp's config directory: $XDG_CONFIG_HOME/wayrdp, else ~/.config/wayrdp. */
+static void config_dir(char* out, size_t n)
+{
+	const char* xdg = getenv("XDG_CONFIG_HOME");
+	const char* home = getenv("HOME");
+	if (xdg && *xdg)
+		snprintf(out, n, "%s/wayrdp", xdg);
+	else if (home && *home)
+		snprintf(out, n, "%s/.config/wayrdp", home);
+	else
+		snprintf(out, n, ".");
+}
+
+/* Resolve a `log` value to a full path. An absolute path is taken as given; anything
+ * else (a bare filename, or empty for the default) lands in the log/ directory beside
+ * the config — ~/.config/wayrdp/log/ — so logs have a home without needing root or a
+ * path in the config. */
+static void resolve_log_path(const char* v, char* out, size_t n)
+{
+	if (v && v[0] == '/')
+	{
+		snprintf(out, n, "%s", v);
+		return;
+	}
+	char dir[768];
+	config_dir(dir, sizeof(dir));
+	snprintf(out, n, "%s/log/%s", dir, (v && *v) ? v : "wayrdp.log");
+}
+
+/* mkdir -p for a file's parent directories (best effort; open reports real errors). */
+static void make_parent_dirs(const char* path)
+{
+	char tmp[1024];
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	char* slash = strrchr(tmp, '/');
+	if (!slash || slash == tmp)
+		return;
+	*slash = '\0';
+	for (char* p = tmp + 1; *p; p++)
+	{
+		if (*p != '/')
+			continue;
+		*p = '\0';
+		mkdir(tmp, 0700);
+		*p = '/';
+	}
+	mkdir(tmp, 0700);
+}
+
 /* Point stderr at `path` (append) so both our wlog_* output and FreeRDP's WLog —
  * which all goes to stderr — land in one log file. dup2 (not freopen) keeps
  * stderr valid if the open fails; line-buffered so `tail -f` sees lines live. */
 static int redirect_log(const char* path)
 {
+	make_parent_dirs(path); /* create ~/.config/wayrdp/log/ on first use */
 	FILE* f = fopen(path, "a");
 	if (!f)
 		return -1;
@@ -74,7 +124,9 @@ static void usage(const char* argv0)
 	       "  --bind ADDR        Listen address (default: all interfaces)\n"
 	       "  --port PORT        Listen port (default: %d)\n"
 	       "  --token PATH       Restore-token cache path (default: ~/.config/wayrdp/portal-token)\n"
-	       "  --log FILE         Append all logs (ours + FreeRDP's) to FILE instead of stderr\n"
+	       "  --log FILE         Append all logs (ours + FreeRDP's) to FILE instead of stderr.\n"
+	       "                     A bare name goes in ~/.config/wayrdp/log/ (created if needed);\n"
+	       "                     an absolute path is used as given.\n"
 	       "  --syslog           Log to syslog/journald with real severities (for systemd;\n"
 	       "                     `journalctl -t wayrdp` / `journalctl -p warning` then work)\n"
 	       "  --log-level LVL    Minimum level: info (default), warn, error\n"
@@ -928,9 +980,13 @@ int main(int argc, char** argv)
 			          "on stderr");
 	}
 
-	if (cfg.log_path && *cfg.log_path && redirect_log(cfg.log_path) != 0)
-		fprintf(stdout, "warning: could not open log file '%s' — logging to stderr\n",
-		        cfg.log_path);
+	if (cfg.log_path && *cfg.log_path)
+	{
+		char log_buf[1024];
+		resolve_log_path(cfg.log_path, log_buf, sizeof(log_buf));
+		if (redirect_log(log_buf) != 0)
+			fprintf(stdout, "warning: could not open log file '%s' — logging to stderr\n", log_buf);
+	}
 
 	wlog_info("wayrdp %s starting", WAYRDP_VERSION);
 

@@ -5,7 +5,10 @@
 # --- Network ---
 # bind = 0.0.0.0          # listen address (default: all interfaces)
 port = 3389
-# log = /var/log/wayrdp.log   # append all logs (ours + FreeRDP's) here (default: stderr)
+# A bare filename lands in ~/.config/wayrdp/log/ (created automatically); an
+# absolute path is used as given.
+# log = wayrdp.log            # -> ~/.config/wayrdp/log/wayrdp.log
+# log = /var/log/wayrdp.log   # absolute path, if you prefer
 
 # --- Access control ---
 # Who may connect (repeatable). Defaults to the user wayrdp runs as.
