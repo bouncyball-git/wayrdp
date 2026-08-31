@@ -140,8 +140,9 @@ wayrdp_session* wayrdp_session_start(wayrdp_capture* cap, RdpgfxServerContext* g
 	                          : codec == WAYRDP_CODEC_CLEARCODEC ? "ClearCodec (lossless)"
 	                                                             : "RemoteFX Progressive";
 	if (n_regions == 1)
-		wlog_info("session: streaming %dx%d (%s%s) to surface %u", info.width, info.height,
-		          codec_label, s->out[0].rects ? ", damage-tracked" : "", s->out[0].reg.surface_id);
+		wlog_info("session: streaming %dx%d (%s%s) to surface %u", s->out[0].reg.w,
+		          s->out[0].reg.h, codec_label, s->out[0].rects ? ", damage-tracked" : "",
+		          s->out[0].reg.surface_id);
 	else
 		wlog_info("session: streaming %dx%d (%s) as %d per-monitor surfaces — idle monitors are "
 		          "not encoded",
@@ -331,10 +332,7 @@ int wayrdp_session_tick(wayrdp_session* s)
 			work++;
 	}
 	if (!work)
-	{
-		wlog_debug("session: tick idle — no damage on any of %d surface(s)", s->n_out);
-		return 1; /* nothing changed on any monitor */
-	}
+		return 1; /* nothing changed on any monitor — silent, this is the common tick */
 
 	const uint32_t         fid = ++s->frame_id;
 	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };
@@ -354,6 +352,11 @@ int wayrdp_session_tick(wayrdp_session* s)
 		                 : send_full(s, o, bgrx, stride, ldmg[i], ln[i], full);
 		if (n < 0)
 			return -1;
+		/* One line per encoded surface: damage in, commands out. A surface that
+		 * reports 0 commands means the encoder swallowed the frame (pipeline latency)
+		 * — that is what a "client is one frame behind" bug looks like from here. */
+		wlog_debug("session: frame %u surface %u: %d rect(s)%s -> %d command(s)", fid,
+		           o->reg.surface_id, ln[i], full ? " (full)" : "", n);
 		sent += n;
 	}
 

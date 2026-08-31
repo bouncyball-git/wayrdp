@@ -197,6 +197,18 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 		return FALSE;
 	}
 
+	/* Before the capture is open set_view() has not run, so there is no region list
+	 * yet — fall back to a single surface covering the client desktop, otherwise we
+	 * would advertise a monitor and create no surface at all to paint it on (the
+	 * "connecting" notice then targets a surface that does not exist). */
+	if (ctx->n_surfaces <= 0)
+	{
+		ctx->surfaces[0] = (wayrdp_surface_region){
+			.surface_id = ctx->surface_id, .x = 0, .y = 0, .w = (int)w, .h = (int)h,
+		};
+		ctx->n_surfaces = 1;
+	}
+
 	/* Create the surfaces wayrdp_gfx_set_view() decided on: one per monitor for the
 	 * whole-desktop view (so an idle monitor costs no encode), or exactly one for a
 	 * cropped view. Output origins are relative to the view. */

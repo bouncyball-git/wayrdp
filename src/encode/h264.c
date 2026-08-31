@@ -137,6 +137,15 @@ static int try_backend(struct wayrdp_h264* h, const struct backend* b, int bitra
 		av_opt_set_int(ctx->priv_data, "delay", 0, 0);
 		av_opt_set_int(ctx->priv_data, "rc-lookahead", 0, 0);
 	}
+	else if (b->vaapi)
+	{
+		/* Same one-in-one-out requirement as NVENC above. h264_vaapi defaults to
+		 * async_depth=2, i.e. it keeps one frame in flight and only returns packet N
+		 * once frame N+1 is submitted. On a busy screen that is invisible, but on a
+		 * sparse one (a terminal repaint) the client sits exactly one CHANGE behind
+		 * until something else flushes the encoder. async_depth=1 emits immediately. */
+		av_opt_set_int(ctx->priv_data, "async_depth", 1, 0);
+	}
 
 	if (b->vaapi && setup_vaapi(h, ctx) < 0)
 	{
