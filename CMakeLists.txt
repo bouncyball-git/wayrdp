@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.16)
 # startup log). packaging/arch/PKGBUILD derives its pkgver from the project() line
 # below — an Arch pkgver may not contain '-', so it uses PROJECT_VERSION without the
 # suffix. Bump the version here and nowhere else; clear the suffix for a release.
-project(wayrdp VERSION 1.0.0 LANGUAGES C)
+project(wayrdp VERSION 1.0.1 LANGUAGES C)
 set(WAYRDP_VERSION_SUFFIX "-dev" CACHE STRING "Version suffix for unreleased builds (empty for a release)")
 set(WAYRDP_VERSION "${PROJECT_VERSION}${WAYRDP_VERSION_SUFFIX}")
 
