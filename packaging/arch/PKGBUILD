@@ -8,7 +8,7 @@ pkgname=wayrdp
 # truth; never edit it here. makepkg calls pkgver() and rewrites the value below.
 # (An Arch pkgver may not contain '-', so the "-dev" suffix the binary reports is not
 # part of it.)
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Wayland-native, single-session RDP server (libfreerdp + xdg-desktop-portal/PipeWire)"
 arch=('x86_64')
@@ -25,8 +25,10 @@ pkgver() {
 
 build() {
 	cd "$startdir/../.."
+	# A package is a release artifact: no "-dev" suffix, no diagnostic modes.
 	cmake -S . -B build/pkg \
-		-DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none -DWAYRDP_DIAGNOSTICS=OFF
+		-DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none -DWAYRDP_DIAGNOSTICS=OFF \
+		-DWAYRDP_VERSION_SUFFIX=
 	cmake --build build/pkg -j"$(nproc)"
 }
 

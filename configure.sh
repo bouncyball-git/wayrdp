@@ -39,10 +39,10 @@ configure_one() {
 	dir="build/$mode"
 	[ "$CLEAN" = 1 ] && rm -rf "$dir"
 	case "$mode" in
-		debug)   cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=ON ;;
-		release) cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=OFF ;;
-		asan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=address -DWAYRDP_DIAGNOSTICS=ON ;;
-		lsan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=leak    -DWAYRDP_DIAGNOSTICS=ON ;;
+		debug)   cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=ON  -DWAYRDP_VERSION_SUFFIX=-dev ;;
+		release) cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DWAYRDP_SANITIZE=none    -DWAYRDP_DIAGNOSTICS=OFF -DWAYRDP_VERSION_SUFFIX= ;;
+		asan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=address -DWAYRDP_DIAGNOSTICS=ON  -DWAYRDP_VERSION_SUFFIX=-dev ;;
+		lsan)    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Debug   -DWAYRDP_SANITIZE=leak    -DWAYRDP_DIAGNOSTICS=ON  -DWAYRDP_VERSION_SUFFIX=-dev ;;
 		fuzz)    CC="${CC:-clang}" cmake -S . -B "$dir" -DWAYRDP_FUZZ=ON ;;
 	esac
 }

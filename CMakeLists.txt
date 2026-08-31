@@ -4,9 +4,11 @@ cmake_minimum_required(VERSION 3.16)
 # suffix marks unreleased builds and is compiled into the binary (--version / the
 # startup log). packaging/arch/PKGBUILD derives its pkgver from the project() line
 # below — an Arch pkgver may not contain '-', so it uses PROJECT_VERSION without the
-# suffix. Bump the version here and nowhere else; clear the suffix for a release.
-project(wayrdp VERSION 1.0.1 LANGUAGES C)
-set(WAYRDP_VERSION_SUFFIX "-dev" CACHE STRING "Version suffix for unreleased builds (empty for a release)")
+# suffix. Bump the version here and nowhere else. The suffix defaults to empty, so a
+# release/packaged binary reports the plain version; configure.sh sets it to "-dev"
+# for the dev modes (debug/asan/lsan).
+project(wayrdp VERSION 1.0.2 LANGUAGES C)
+set(WAYRDP_VERSION_SUFFIX "" CACHE STRING "Version suffix; configure.sh sets -dev for dev builds (debug/asan/lsan)")
 set(WAYRDP_VERSION "${PROJECT_VERSION}${WAYRDP_VERSION_SUFFIX}")
 
 set(CMAKE_C_STANDARD 11)
