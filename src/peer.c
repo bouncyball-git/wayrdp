@@ -83,10 +83,49 @@ static void peer_context_free(freerdp_peer* client, rdpContext* ctx)
 		wayrdp_clip_close(c->clip);
 		c->clip = NULL;
 	}
+	if (c->disp)
+	{
+		if (c->disp_opened)
+			(void)c->disp->Close(c->disp);
+		disp_server_context_free(c->disp);
+		c->disp = NULL;
+	}
 	wayrdp_gfx_uninit(c);
 	if (c->vcm && c->vcm != INVALID_HANDLE_VALUE)
 		WTSCloseServer(c->vcm);
 	c->vcm = NULL;
+}
+
+/* MS-RDPEDISP: the client tells us how big its viewport is (window resize, rotate,
+ * monitor change). We cannot resize a physical monitor, so instead of ignoring it —
+ * which leaves the client scrolling or scaling a too-large desktop — we remember the
+ * size and downscale the streamed view into it (see fit_to_client in gfx.c). */
+static UINT peer_disp_monitor_layout(DispServerContext* context,
+                                     const DISPLAY_CONTROL_MONITOR_LAYOUT_PDU* pdu)
+{
+	wayrdp_peer_context* ctx = (wayrdp_peer_context*)context->custom;
+	if (!pdu || pdu->NumMonitors < 1 || !pdu->Monitors)
+		return CHANNEL_RC_OK;
+	if (!ctx->respect_client_res)
+		return CHANNEL_RC_OK; /* operator asked for a 1:1 stream */
+
+	/* Single-session server: the first monitor is the viewport we stream into. */
+	const int w = (int)pdu->Monitors[0].Width;
+	const int h = (int)pdu->Monitors[0].Height;
+	if (w < 64 || h < 64 || w > 16384 || h > 16384)
+	{
+		wlog_warn("disp: client requested an implausible %dx%d — ignored", w, h);
+		return CHANNEL_RC_OK;
+	}
+	if (w == ctx->fit_w && h == ctx->fit_h)
+		return CHANNEL_RC_OK; /* nothing changed */
+
+	wlog_info("disp: client viewport is now %dx%d (%u monitor(s)) — refitting", w, h,
+	          pdu->NumMonitors);
+	ctx->fit_w = w;
+	ctx->fit_h = h;
+	ctx->fit_pending = 1; /* the peer loop rebuilds the stream at the new size */
+	return CHANNEL_RC_OK;
 }
 
 static BOOL peer_capabilities(freerdp_peer* client)
@@ -337,7 +376,22 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	client->context->update->SuppressOutput = peer_suppress_output;
 	client->context->update->RefreshRect = peer_refresh_rect;
 
-	return wayrdp_gfx_init((wayrdp_peer_context*)client->context);
+	/* Display Control is optional: without it we simply stream 1:1 as before. */
+	wayrdp_peer_context* pctx = (wayrdp_peer_context*)client->context;
+	pctx->disp = disp_server_context_new(pctx->vcm);
+	if (pctx->disp)
+	{
+		pctx->disp->custom = pctx;
+		pctx->disp->rdpcontext = client->context;
+		pctx->disp->MaxNumMonitors = 1; /* single-session server */
+		pctx->disp->MaxMonitorAreaFactorA = 8192;
+		pctx->disp->MaxMonitorAreaFactorB = 8192;
+		pctx->disp->DispMonitorLayout = peer_disp_monitor_layout;
+	}
+	else
+		wlog_warn("disp: could not create the Display Control channel — streaming 1:1");
+
+	return wayrdp_gfx_init(pctx);
 }
 
 static BOOL peer_activate(freerdp_peer* client)
@@ -486,6 +540,7 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	wayrdp_peer_context* ctx = (wayrdp_peer_context*)client->context;
 	ctx->h264_encoder = params->h264_encoder;
 	ctx->codec_pref = params->codec_pref;
+	ctx->respect_client_res = params->respect_client_res;
 	return TRUE;
 }
 
@@ -680,6 +735,15 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		{
 			if (!wayrdp_gfx_open(ctx))
 				break;
+			/* Same gate for Display Control; failure is non-fatal (stream 1:1). */
+			if (ctx->disp && !ctx->disp_opened)
+			{
+				ctx->disp_opened = TRUE; /* attempt once */
+				if (ctx->disp->Open(ctx->disp) != CHANNEL_RC_OK)
+					wlog_warn("disp: Display Control channel did not open — streaming 1:1");
+				else
+					wlog_info("disp: Display Control channel opened");
+			}
 		}
 
 		/* Drain inbound GFX PDUs (CapsAdvertise, FrameAcknowledge, ...) only when the
@@ -737,6 +801,14 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				wlog_info("peer: ignoring view switch to monitor %d (%d available)",
 				          ctx->view_pending, ctx->n_monitors);
 				ctx->view_pending = -1;
+			}
+			/* A new client viewport refits the same view — same rebuild path as a
+			 * Ctrl+Alt+<n> switch or a host resolution change. */
+			if (ctx->fit_pending)
+			{
+				ctx->fit_pending = 0;
+				peer_begin_resize(client, ctx, &ci);
+				continue;
 			}
 			const int want = (ctx->view_pending >= 0) ? ctx->view_pending : ctx->view_mode;
 			if (ci.width > 0 && (ci.width != ctx->capture_w || ci.height != ctx->capture_h ||

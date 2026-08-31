@@ -51,6 +51,8 @@ static void apply(const char* key, const char* val, wayrdp_server_config* cfg, c
 		cfg->port = (int)strtol(val, NULL, 10);
 	else if (strcmp(key, "token") == 0)
 		cfg->token_path = stash(s_token, sizeof(s_token), val);
+	else if (strcmp(key, "respect-client-resolution") == 0)
+		cfg->respect_client_res = parse_bool(val);
 	else if (strcmp(key, "capture-display") == 0)
 		cfg->capture_display = stash(s_capdisplay, sizeof(s_capdisplay), val);
 	else if (strcmp(key, "pam-service") == 0)

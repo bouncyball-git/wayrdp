@@ -23,7 +23,8 @@ typedef struct wayrdp_session wayrdp_session;
 typedef struct
 {
 	uint16_t surface_id;
-	int      x, y, w, h; /* region within the capture buffer */
+	int      x, y, w, h;   /* source region within the capture buffer */
+	int      tw, th;       /* encoded/surface size; == w,h means no scaling */
 } wayrdp_surface_region;
 
 /* Start streaming the capture to `n_regions` surfaces on `gfx` using `codec` (falls

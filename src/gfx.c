@@ -88,6 +88,39 @@ static UINT32 build_monitor_layout(UINT32 w, UINT32 h, MONITOR_DEF* out, int max
 	return n;
 }
 
+/* Fit a srcw x srch view into the size the client asked for via Display Control,
+ * PRESERVING ASPECT: we scale down to the largest size that fits, and make that the
+ * client desktop. The client then letterboxes a smaller-than-screen desktop itself,
+ * so nothing is distorted and nothing needs scrolling. Never upscales. */
+static void fit_to_client(const wayrdp_peer_context* ctx, int srcw, int srch, int* tw, int* th)
+{
+	*tw = srcw;
+	*th = srch;
+	if (!ctx->respect_client_res || ctx->fit_w <= 0 || ctx->fit_h <= 0)
+		return; /* disabled, or the client never asked — stream 1:1 */
+	if (srcw <= ctx->fit_w && srch <= ctx->fit_h)
+		return; /* already fits */
+	/* pick the tighter of the two ratios, in integer math */
+	long long byw = (long long)srcw * ctx->fit_h;
+	long long byh = (long long)srch * ctx->fit_w;
+	if (byh <= byw) /* width-limited */
+	{
+		*tw = ctx->fit_w;
+		*th = (int)((long long)srch * ctx->fit_w / srcw);
+	}
+	else /* height-limited */
+	{
+		*th = ctx->fit_h;
+		*tw = (int)((long long)srcw * ctx->fit_h / srch);
+	}
+	if (*tw < 16)
+		*tw = 16;
+	if (*th < 16)
+		*th = 16;
+	*tw &= ~1; /* keep it even — H.264 chroma subsampling */
+	*th &= ~1;
+}
+
 void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
 {
 	MONITOR_DEF  mons[WAYRDP_DISPLAY_MAX];
@@ -103,15 +136,23 @@ void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
 		const MONITOR_DEF* m = &mons[ctx->view_mode - 1];
 		const int          mw = m->right - m->left + 1;
 		const int          mh = m->bottom - m->top + 1;
+		int                tw = mw, th = mh;
+		fit_to_client(ctx, mw, mh, &tw, &th);
 		ctx->view_x = m->left;
 		ctx->view_y = m->top;
-		ctx->cap_w = mw;
-		ctx->cap_h = mh;
+		ctx->cap_w = tw; /* the client desktop is what we ENCODE, not the monitor */
+		ctx->cap_h = th;
 		ctx->surfaces[0] = (wayrdp_surface_region){
-			.surface_id = ctx->surface_id, .x = m->left, .y = m->top, .w = mw, .h = mh,
+			.surface_id = ctx->surface_id, .x = m->left, .y = m->top,
+			.w = mw, .h = mh, .tw = tw, .th = th,
 		};
 		ctx->n_surfaces = 1;
-		wlog_info("gfx: view = monitor %d (%d,%d) %dx%d", ctx->view_mode, m->left, m->top, mw, mh);
+		if (tw != mw || th != mh)
+			wlog_info("gfx: view = monitor %d (%d,%d) %dx%d scaled to %dx%d for the client",
+			          ctx->view_mode, m->left, m->top, mw, mh, tw, th);
+		else
+			wlog_info("gfx: view = monitor %d (%d,%d) %dx%d", ctx->view_mode, m->left, m->top, mw,
+			          mh);
 		return;
 	}
 
@@ -131,13 +172,20 @@ void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
 				.y = mons[i].top,
 				.w = mons[i].right - mons[i].left + 1,
 				.h = mons[i].bottom - mons[i].top + 1,
+				.tw = mons[i].right - mons[i].left + 1, /* 1:1 — see fit_to_client() */
+				.th = mons[i].bottom - mons[i].top + 1,
 			};
 		ctx->n_surfaces = (int)n;
 	}
 	else
 	{
+		int tw = capw, th = caph;
+		fit_to_client(ctx, capw, caph, &tw, &th);
+		ctx->cap_w = tw;
+		ctx->cap_h = th;
 		ctx->surfaces[0] = (wayrdp_surface_region){
-			.surface_id = ctx->surface_id, .x = 0, .y = 0, .w = capw, .h = caph,
+			.surface_id = ctx->surface_id, .x = 0, .y = 0,
+			.w = capw, .h = caph, .tw = tw, .th = th,
 		};
 		ctx->n_surfaces = 1;
 	}
@@ -204,7 +252,8 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 	if (ctx->n_surfaces <= 0)
 	{
 		ctx->surfaces[0] = (wayrdp_surface_region){
-			.surface_id = ctx->surface_id, .x = 0, .y = 0, .w = (int)w, .h = (int)h,
+			.surface_id = ctx->surface_id, .x = 0, .y = 0,
+			.w = (int)w, .h = (int)h, .tw = (int)w, .th = (int)h,
 		};
 		ctx->n_surfaces = 1;
 	}
@@ -219,8 +268,8 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 
 		RDPGFX_CREATE_SURFACE_PDU create = {
 			.surfaceId = sid,
-			.width = (UINT16)s->w,
-			.height = (UINT16)s->h,
+			.width = (UINT16)s->tw,
+			.height = (UINT16)s->th,
 			.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888,
 		};
 		if (gfx->CreateSurface(gfx, &create) != CHANNEL_RC_OK)

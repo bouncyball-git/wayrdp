@@ -6,6 +6,7 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/listener.h>
 #include <freerdp/peer.h>
+#include <freerdp/server/disp.h>
 #include <freerdp/server/rdpgfx.h>
 
 #include "capture/capture.h"
@@ -20,6 +21,7 @@ typedef struct
 	const char*                  key_file;
 	const char*                  token_path;        /* portal restore-token cache (lazy capture open) */
 	const char*                  capture_display;   /* preferred display UUID to capture (NULL = auto) */
+	int                          respect_client_res; /* honour the client's requested resolution */
 	const char*                  ntlm_sam;          /* NLA NTLM SAM file; NULL = TLS-only + PAM */
 	int                          h264_bitrate_kbps; /* AVC420 bitrate; <=0 = auto */
 	wayrdp_h264_encoder          h264_encoder;      /* AVC420 backend preference */
@@ -38,6 +40,13 @@ typedef struct
 	rdpContext           _p;
 	HANDLE               vcm;
 	RdpgfxServerContext* gfx;
+	DispServerContext*   disp;        /* MS-RDPEDISP: the client's requested viewport size */
+	BOOL                 disp_opened;
+	/* Size the client asked for via Display Control (0 = never asked). We cannot
+	 * resize a physical monitor, so we downscale the view into it instead. */
+	int                  fit_w, fit_h;
+	int                  fit_pending;       /* a new request arrived; rebuild the stream */
+	int                  respect_client_res; /* from params; 0 = always stream 1:1 */
 	BOOL                 gfx_opened;      /* GFX dynamic channel Open() succeeded */
 	BOOL                 caps_ready;      /* CapsConfirm sent + surface created */
 	BOOL                 resize_requested; /* DesktopResize to capture size issued */

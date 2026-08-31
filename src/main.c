@@ -146,6 +146,9 @@ static void usage(const char* argv0)
 	       "                     reconnects re-open the capture (~1s). (default: 3)\n"
 	       "  --capture-display UUID  Prefer this KScreen output UUID (see 'kscreen-doctor -o');\n"
 	       "                     default auto = primary, then any enabled+connected.\n"
+	       "  --no-respect-client-resolution  Stream the monitor 1:1 instead of downscaling it\n"
+	       "                     into the size the client asks for (MS-RDPEDISP). Default is to\n"
+	       "                     respect it, so the client never has to scroll or rescale.\n"
 	       "  --lock-on-release  Lock the desktop on disconnect (default: leave it unlocked)\n"
 	       "  --logout-on-release   loginctl terminate-user on release (instead of locking)\n"
 	       "  --set-nla-password Set the NLA password (writes its NT hash to the SAM file), exit.\n"
@@ -682,6 +685,7 @@ int main(int argc, char** argv)
 		.pam_service = "wayrdp",
 		.reconnect_window_s = 30,
 		.capture_idle_timeout_s = 3, /* tear the screencast down 3s after the last client leaves */
+		.respect_client_res = 1,     /* honour the client's requested resolution */
 		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
 		.clipboard = 1,       /* default: clipboard redirection on (client must enable it too) */
 		.audio = 1,           /* default: audio output on (client must enable it too) */
@@ -713,6 +717,7 @@ int main(int argc, char** argv)
 		OPT_RECONNECT,
 		OPT_CAPTURE_IDLE_TIMEOUT,
 		OPT_CAPTURE_DISPLAY,
+		OPT_NO_RESPECT_CLIENT_RES,
 		OPT_LOGOUT_ON_RELEASE,
 		OPT_LOCK_ON_RELEASE,
 		OPT_NTLM_SAM,
@@ -737,6 +742,7 @@ int main(int argc, char** argv)
 		{ "reconnect-window", required_argument, NULL, OPT_RECONNECT },
 		{ "capture-idle-timeout", required_argument, NULL, OPT_CAPTURE_IDLE_TIMEOUT },
 		{ "capture-display", required_argument, NULL, OPT_CAPTURE_DISPLAY },
+		{ "no-respect-client-resolution", no_argument, NULL, OPT_NO_RESPECT_CLIENT_RES },
 		{ "logout-on-release", no_argument, NULL, OPT_LOGOUT_ON_RELEASE },
 		{ "lock-on-release", no_argument, NULL, OPT_LOCK_ON_RELEASE },
 		{ "ntlm-sam", required_argument, NULL, OPT_NTLM_SAM },
@@ -827,6 +833,9 @@ int main(int argc, char** argv)
 				break;
 			case OPT_CAPTURE_DISPLAY:
 				cfg.capture_display = optarg;
+				break;
+			case OPT_NO_RESPECT_CLIENT_RES:
+				cfg.respect_client_res = 0;
 				break;
 			case OPT_LOGOUT_ON_RELEASE:
 				cfg.logout_on_release = 1;

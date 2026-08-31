@@ -96,4 +96,11 @@ codec = auto
 ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---
+# Respect the client's requested resolution (MS-RDPEDISP Display Control). When the
+# client reports a viewport smaller than the captured monitor, wayrdp downscales the
+# stream into it (aspect preserved, never upscaled) instead of leaving the client to
+# scroll or rescale a too-large desktop. On by default; set false to always stream the
+# monitor 1:1. Example: a 1920x1200 monitor on a 1920x1080 client becomes 1728x1080.
+# respect-client-resolution = true
+
 # token = ~/.config/wayrdp/portal-token   # restore-token cache path

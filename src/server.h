@@ -11,6 +11,8 @@ typedef struct
 	int         port;            /* listen port */
 	const char* token_path;      /* portal restore-token cache path */
 	const char* capture_display; /* preferred display UUID to capture (NULL = auto) */
+	int         respect_client_res; /* honour the client's Display Control size (default on):
+	                                 * a physical monitor is downscaled into it */
 	const char* log_path;   /* if set, redirect stderr (our log + FreeRDP WLog) here */
 	int         use_syslog; /* route wayrdp + FreeRDP messages to syslog(3)/journald */
 	const char* log_level;  /* minimum level: "info" (default), "warn", "error" */

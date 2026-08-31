@@ -352,6 +352,7 @@ int wayrdp_server_run(const wayrdp_server_config* cfg)
 	g_params.key_file = key;
 	g_params.token_path = cfg->token_path;
 	g_params.capture_display = cfg->capture_display;
+	g_params.respect_client_res = cfg->respect_client_res;
 	g_params.ntlm_sam = cfg->ntlm_sam;
 	g_params.h264_bitrate_kbps = cfg->h264_bitrate_kbps;
 	g_params.h264_encoder = cfg->h264_encoder;
