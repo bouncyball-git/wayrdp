@@ -13,7 +13,7 @@ port = 3389
 #
 # A bare filename lands in ~/.config/wayrdp/log/ (created automatically); an
 # absolute path is used as given.
-# log = wayrdp.log            # -> ~/.config/wayrdp/log/wayrdp.log
+log = wayrdp.log            # -> ~/.config/wayrdp/log/wayrdp.log
 # log = /var/log/wayrdp.log   # absolute path, if you prefer
 # syslog = true
 #
@@ -30,7 +30,17 @@ port = 3389
 # chatty but is what you want when reporting a bug.
 # With syslog on you can also filter after the fact:
 #     journalctl -t wayrdp -p warning
-# log-level = info
+log-level = info
+
+# --- Client ---
+# Respect the client's requested resolution (MS-RDPEDISP Display Control). When the
+# client reports a viewport smaller than the captured monitor, wayrdp downscales the
+# stream into it (aspect preserved, never upscaled) instead of leaving the client to
+# scroll or rescale a too-large desktop. The pointer is mapped back onto the real
+# monitor, and the server's own displays are never reconfigured.
+# On by default; set false to always stream the monitor 1:1.
+# Example: a 1920x1200 monitor on a 1920x1080 client becomes 1728x1080.
+respect-client-resolution = true
 
 # --- Access control ---
 # Who may connect (repeatable). Defaults to the user wayrdp runs as.
@@ -96,11 +106,4 @@ codec = auto
 ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---
-# Respect the client's requested resolution (MS-RDPEDISP Display Control). When the
-# client reports a viewport smaller than the captured monitor, wayrdp downscales the
-# stream into it (aspect preserved, never upscaled) instead of leaving the client to
-# scroll or rescale a too-large desktop. On by default; set false to always stream the
-# monitor 1:1. Example: a 1920x1200 monitor on a 1920x1080 client becomes 1728x1080.
-# respect-client-resolution = true
-
 # token = ~/.config/wayrdp/portal-token   # restore-token cache path

@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.16)
 # suffix. Bump the version here and nowhere else. The suffix defaults to empty, so a
 # release/packaged binary reports the plain version; configure.sh sets it to "-dev"
 # for the dev modes (debug/asan/lsan).
-project(wayrdp VERSION 1.0.3 LANGUAGES C)
+project(wayrdp VERSION 1.0.4 LANGUAGES C)
 set(WAYRDP_VERSION_SUFFIX "" CACHE STRING "Version suffix; configure.sh sets -dev for dev builds (debug/asan/lsan)")
 set(WAYRDP_VERSION "${PROJECT_VERSION}${WAYRDP_VERSION_SUFFIX}")
 

@@ -140,6 +140,8 @@ void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
 		fit_to_client(ctx, mw, mh, &tw, &th);
 		ctx->view_x = m->left;
 		ctx->view_y = m->top;
+		ctx->view_src_w = mw; /* pointer coords map into the monitor, not the scaled size */
+		ctx->view_src_h = mh;
 		ctx->cap_w = tw; /* the client desktop is what we ENCODE, not the monitor */
 		ctx->cap_h = th;
 		ctx->surfaces[0] = (wayrdp_surface_region){
@@ -161,6 +163,8 @@ void wayrdp_gfx_set_view(wayrdp_peer_context* ctx, int capw, int caph)
 	ctx->view_mode = 0;
 	ctx->view_x = 0;
 	ctx->view_y = 0;
+	ctx->view_src_w = capw;
+	ctx->view_src_h = caph;
 	ctx->cap_w = capw;
 	ctx->cap_h = caph;
 	if (n > 1)
@@ -256,6 +260,11 @@ static BOOL gfx_setup_surface(wayrdp_peer_context* ctx)
 			.w = (int)w, .h = (int)h, .tw = (int)w, .th = (int)h,
 		};
 		ctx->n_surfaces = 1;
+		if (ctx->view_src_w <= 0)
+		{
+			ctx->view_src_w = (int)w;
+			ctx->view_src_h = (int)h;
+		}
 	}
 
 	/* Create the surfaces wayrdp_gfx_set_view() decided on: one per monitor for the

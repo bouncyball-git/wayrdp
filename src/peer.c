@@ -355,6 +355,22 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	 * auth hook. Read its geometry now so Activate can resize the client desktop to it
 	 * and the GFX surface is built at the capture size (see PLAN.md §4). */
 	wayrdp_peer_params* params = (wayrdp_peer_params*)client->ContextExtra;
+	/* Every RDP client states the desktop size it wants in the connect PDU. Take it as
+	 * the initial fit target BEFORE we overwrite the settings with our own size —
+	 * otherwise the fit would depend on the client also speaking Display Control, which
+	 * only reports LATER changes (window resize) and which many clients never send. */
+	if (ctx->respect_client_res)
+	{
+		const int cw = (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+		const int ch = (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+		if (cw >= 64 && ch >= 64 && cw <= 16384 && ch <= 16384)
+		{
+			ctx->fit_w = cw;
+			ctx->fit_h = ch;
+			wlog_info("peer: client asks for %dx%d — views will be fitted to it", cw, ch);
+		}
+	}
+
 	if (params->capture)
 	{
 		wayrdp_capture_info info;
@@ -528,6 +544,8 @@ static BOOL peer_configure(freerdp_peer* client, const wayrdp_peer_params* param
 	 * drdynvc, so dynamic-channel support must be advertised. */
 	if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE) ||
+	    /* MS-RDPEDISP: lets the client report viewport changes mid-session. */
+	    !freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_SurfaceFrameMarkerEnabled, TRUE))
 	{
@@ -832,14 +850,21 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			wayrdp_input_geometry  geom;
 			wayrdp_capture_info_get(params->capture, &cinfo);
 			wayrdp_pointer_geometry(&cinfo, &geom);
-			/* The client sees only the view, so its coords are view-relative: shift the
-			 * target area by the view origin and size it to the view. */
+			/* The client sees only the view, and possibly a DOWNSCALED one. Its coords
+			 * arrive in the encoded/desktop space (cap_w x cap_h), so the mapping is
+			 *   desktop = view_origin + rdp * source_size / client_size
+			 * i.e. out_* is the view in CAPTURE pixels while surface_* is what the client
+			 * actually sees. Equal when not scaling, so the 1:1 case is unchanged. */
 			geom.out_x += ctx->view_x;
 			geom.out_y += ctx->view_y;
-			geom.out_w = ctx->cap_w;
-			geom.out_h = ctx->cap_h;
+			geom.out_w = ctx->view_src_w > 0 ? ctx->view_src_w : ctx->cap_w;
+			geom.out_h = ctx->view_src_h > 0 ? ctx->view_src_h : ctx->cap_h;
 			geom.surface_w = ctx->cap_w;
 			geom.surface_h = ctx->cap_h;
+			if (geom.out_w != geom.surface_w || geom.out_h != geom.surface_h)
+				wlog_info("input: pointer mapped from client %dx%d onto %dx%d at (%d,%d)",
+				          geom.surface_w, geom.surface_h, geom.out_w, geom.out_h, geom.out_x,
+				          geom.out_y);
 			ctx->input = wayrdp_input_open(&geom);
 		}
 		/* No capture (yet): paint a status notice so the client sees what's happening

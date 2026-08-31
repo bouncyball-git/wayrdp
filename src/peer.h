@@ -57,7 +57,8 @@ typedef struct
 	 * capture is unchanged, we just stream a different region and resize the client. */
 	int                  view_mode;
 	int                  view_pending; /* hotkey request; -1 = none */
-	int                  view_x, view_y; /* view origin within the capture */
+	int                  view_x, view_y;         /* view origin within the capture */
+	int                  view_src_w, view_src_h; /* view size in CAPTURE pixels (pre-scale) */
 	int                  n_monitors;     /* monitors in the capture (1 = nothing to crop) */
 	int                  mod_ctrl, mod_alt; /* modifier state, for the switch hotkey */
 	UINT16               surface_id; /* base/first surface id */
