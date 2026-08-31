@@ -6,7 +6,7 @@
 #include "log.h"
 
 static int g_use_syslog;                  /* 0 = stderr (default), 1 = syslog(3) */
-static wlog_lvl g_min_level = WLOG_LVL_TODO; /* default: keep everything */
+static wlog_lvl g_min_level = WLOG_LVL_INFO; /* default floor; debug is opt-in */
 
 void wlog_set_level(wlog_lvl min)
 {
@@ -17,6 +17,10 @@ int wlog_level_from_string(const char* s)
 {
 	if (!s)
 		return -1;
+	if (strcmp(s, "debug") == 0)
+		return WLOG_LVL_DEBUG;
+	if (strcmp(s, "todo") == 0)
+		return WLOG_LVL_TODO;
 	if (strcmp(s, "info") == 0)
 		return WLOG_LVL_INFO;
 	if (strcmp(s, "warn") == 0 || strcmp(s, "warning") == 0)
@@ -60,6 +64,7 @@ static const char* prefix(wlog_lvl l)
 		case WLOG_LVL_ERROR: return "[error] ";
 		case WLOG_LVL_WARN: return "[warn]  ";
 		case WLOG_LVL_TODO: return "[TODO]  ";
+		case WLOG_LVL_DEBUG: return "[debug] ";
 		default: return "[info]  ";
 	}
 }
@@ -71,6 +76,7 @@ static int severity(wlog_lvl l)
 		case WLOG_LVL_ERROR: return LOG_ERR;
 		case WLOG_LVL_WARN: return LOG_WARNING;
 		case WLOG_LVL_TODO: return LOG_DEBUG;
+		case WLOG_LVL_DEBUG: return LOG_DEBUG;
 		default: return LOG_INFO;
 	}
 }

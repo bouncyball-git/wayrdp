@@ -5,10 +5,32 @@
 # --- Network ---
 # bind = 0.0.0.0          # listen address (default: all interfaces)
 port = 3389
+
+# --- Logging ---
+# Three destinations, pick one (default: stderr — what you see when running in a
+# terminal). 'log' writes to a file directly; 'syslog' hands messages to
+# syslog/journald with real severities, which is what you want under systemd.
+#
 # A bare filename lands in ~/.config/wayrdp/log/ (created automatically); an
 # absolute path is used as given.
 # log = wayrdp.log            # -> ~/.config/wayrdp/log/wayrdp.log
 # log = /var/log/wayrdp.log   # absolute path, if you prefer
+# syslog = true
+#
+# Syslog facility (implies syslog = true): daemon (default), user, local0..local7,
+# auth, authpriv, syslog. Choose a localN facility to give wayrdp its own file via
+# one rsyslog rule, e.g.:
+#     /etc/rsyslog.d/30-wayrdp.conf   ->   local0.*   /var/log/wayrdp.log
+#                                          & stop
+# then read it back with: journalctl SYSLOG_FACILITY=16 -f
+# syslog-facility = local0
+#
+# Minimum level to emit: debug, info (default), warn, error. Applies to FreeRDP's
+# own messages too — 'debug' also enables FreeRDP's debug output, which is very
+# chatty but is what you want when reporting a bug.
+# With syslog on you can also filter after the fact:
+#     journalctl -t wayrdp -p warning
+# log-level = info
 
 # --- Access control ---
 # Who may connect (repeatable). Defaults to the user wayrdp runs as.
@@ -75,15 +97,3 @@ ntlm-sam = ~/.config/wayrdp/sam
 
 # --- Capture ---
 # token = ~/.config/wayrdp/portal-token   # restore-token cache path
-
-# Route logs to syslog/journald with real severities (recommended under systemd:
-# `journalctl -t wayrdp` and priority filters then work). Default: stderr.
-# syslog = true
-
-# Minimum log level: info (default), warn, error.
-# log-level = info
-
-# Syslog facility (implies syslog = true): daemon (default), user, local0..local7,
-# auth, authpriv, syslog. Pick a localN facility to give wayrdp its own file, e.g.
-# with rsyslog:  /etc/rsyslog.d/30-wayrdp.conf  ->  local0.*  /var/log/wayrdp.log
-# syslog-facility = local0

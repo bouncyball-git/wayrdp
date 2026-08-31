@@ -8,7 +8,7 @@ pkgname=wayrdp
 # truth; never edit it here. makepkg calls pkgver() and rewrites the value below.
 # (An Arch pkgver may not contain '-', so the "-dev" suffix the binary reports is not
 # part of it.)
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Wayland-native, single-session RDP server (libfreerdp + xdg-desktop-portal/PipeWire)"
 arch=('x86_64')

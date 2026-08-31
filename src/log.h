@@ -11,19 +11,20 @@
 
 typedef enum
 {
-	WLOG_LVL_TODO = 0, /* dev notes — chattiest */
-	WLOG_LVL_INFO = 1,
-	WLOG_LVL_WARN = 2,
-	WLOG_LVL_ERROR = 3,
+	WLOG_LVL_DEBUG = 0, /* verbose tracing — opt in with --log-level debug */
+	WLOG_LVL_TODO = 1,  /* dev notes */
+	WLOG_LVL_INFO = 2,  /* the default floor */
+	WLOG_LVL_WARN = 3,
+	WLOG_LVL_ERROR = 4,
 } wlog_lvl;
 
 void wlog_emit(wlog_lvl lvl, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
-/* Drop messages below `min` (default WLOG_LVL_TODO = keep everything). */
+/* Drop messages below `min`. Default is WLOG_LVL_INFO, so debug tracing is opt-in. */
 void wlog_set_level(wlog_lvl min);
 
-/* Parse "info" / "warn" / "error" (also accepts "warning"). Returns the level, or
- * -1 for an unknown name. */
+/* Parse "debug" / "info" / "warn" / "error" (also accepts "warning"). Returns the
+ * level, or -1 for an unknown name. */
 int wlog_level_from_string(const char* s);
 
 /* From now on send wayrdp's own lines to syslog(3) as `ident`, under `facility`
@@ -36,6 +37,7 @@ void wlog_use_syslog(const char* ident, int facility);
  * authpriv, syslog. Returns the LOG_* constant, or -1 if the name is unknown. */
 int wlog_facility_from_string(const char* s);
 
+#define wlog_debug(fmt, ...) wlog_emit(WLOG_LVL_DEBUG, fmt, ##__VA_ARGS__)
 #define wlog_info(fmt, ...)  wlog_emit(WLOG_LVL_INFO, fmt, ##__VA_ARGS__)
 #define wlog_warn(fmt, ...)  wlog_emit(WLOG_LVL_WARN, fmt, ##__VA_ARGS__)
 #define wlog_error(fmt, ...) wlog_emit(WLOG_LVL_ERROR, fmt, ##__VA_ARGS__)

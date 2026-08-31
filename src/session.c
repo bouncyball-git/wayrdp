@@ -331,7 +331,10 @@ int wayrdp_session_tick(wayrdp_session* s)
 			work++;
 	}
 	if (!work)
+	{
+		wlog_debug("session: tick idle — no damage on any of %d surface(s)", s->n_out);
 		return 1; /* nothing changed on any monitor */
+	}
 
 	const uint32_t         fid = ++s->frame_id;
 	RDPGFX_START_FRAME_PDU start = { .frameId = fid, .timestamp = now_ms() };

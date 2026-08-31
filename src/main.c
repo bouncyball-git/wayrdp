@@ -129,7 +129,9 @@ static void usage(const char* argv0)
 	       "                     an absolute path is used as given.\n"
 	       "  --syslog           Log to syslog/journald with real severities (for systemd;\n"
 	       "                     `journalctl -t wayrdp` / `journalctl -p warning` then work)\n"
-	       "  --log-level LVL    Minimum level: info (default), warn, error\n"
+	       "  --log-level LVL    Minimum level: debug, info (default), warn, error.\n"
+	       "                     'debug' also turns on FreeRDP's own debug output (very\n"
+	       "                     chatty) — use it when reporting a bug.\n"
 	       "  --syslog-facility F  Syslog facility (implies --syslog): daemon (default), user,\n"
 	       "                     local0..local7, auth, authpriv, syslog. Use a localN facility\n"
 	       "                     plus one rsyslog rule to send wayrdp to its own file.\n"
@@ -953,14 +955,15 @@ int main(int argc, char** argv)
 	{
 		const int lvl = wlog_level_from_string(cfg.log_level);
 		if (lvl < 0)
-			wlog_warn("log-level '%s' unknown (use info|warn|error) — keeping everything",
+			wlog_warn("log-level '%s' unknown (use debug|info|warn|error) — keeping the default",
 			          cfg.log_level);
 		else
 		{
 			wlog_set_level((wlog_lvl)lvl);
-			WLog_SetLogLevel(WLog_GetRoot(), lvl == WLOG_LVL_ERROR  ? WLOG_ERROR
-			                                 : lvl == WLOG_LVL_WARN ? WLOG_WARN
-			                                                        : WLOG_INFO);
+			WLog_SetLogLevel(WLog_GetRoot(), lvl == WLOG_LVL_ERROR   ? WLOG_ERROR
+			                                 : lvl == WLOG_LVL_WARN  ? WLOG_WARN
+			                                 : lvl == WLOG_LVL_DEBUG ? WLOG_DEBUG
+			                                                         : WLOG_INFO);
 		}
 	}
 	if (cfg.use_syslog)
