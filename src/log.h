@@ -12,10 +12,9 @@
 typedef enum
 {
 	WLOG_LVL_DEBUG = 0, /* verbose tracing — opt in with --log-level debug */
-	WLOG_LVL_TODO = 1,  /* dev notes */
-	WLOG_LVL_INFO = 2,  /* the default floor */
-	WLOG_LVL_WARN = 3,
-	WLOG_LVL_ERROR = 4,
+	WLOG_LVL_INFO = 1,  /* the default floor */
+	WLOG_LVL_WARN = 2,
+	WLOG_LVL_ERROR = 3,
 } wlog_lvl;
 
 void wlog_emit(wlog_lvl lvl, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -41,6 +40,5 @@ int wlog_facility_from_string(const char* s);
 #define wlog_info(fmt, ...)  wlog_emit(WLOG_LVL_INFO, fmt, ##__VA_ARGS__)
 #define wlog_warn(fmt, ...)  wlog_emit(WLOG_LVL_WARN, fmt, ##__VA_ARGS__)
 #define wlog_error(fmt, ...) wlog_emit(WLOG_LVL_ERROR, fmt, ##__VA_ARGS__)
-#define wlog_todo(fmt, ...)  wlog_emit(WLOG_LVL_TODO, fmt, ##__VA_ARGS__)
 
 #endif /* WAYRDP_LOG_H */
