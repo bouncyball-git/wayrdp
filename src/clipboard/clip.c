@@ -5,6 +5,7 @@
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/server/cliprdr.h>
 #include <winpr/crt.h>
+#include <winpr/synch.h>
 
 #include "../log.h"
 #include "clip.h"
@@ -462,8 +463,23 @@ int wayrdp_clip_pump(wayrdp_clip* c)
 {
 	if (!c)
 		return 0;
-	if (c->opened && c->ctx->CheckEventHandle(c->ctx) != CHANNEL_RC_OK)
-		return -1;
+	if (c->opened)
+	{
+		/* Poll the channel ONLY when it signals data. Since FreeRDP 3.28 cliprdr's
+		 * CheckEventHandle goes straight into ChannelPduTracker_poll(), whose
+		 * WTSVirtualChannelRead() fails with ERROR_NO_DATA on an empty queue; the
+		 * tracker cannot tell that apart from a real fault and reports !ok, so
+		 * CheckEventHandle returns ERROR_INVALID_DATA. We are pumped every loop tick,
+		 * not just when the fd signals, so calling it unconditionally tore the bridge
+		 * down on the very first idle tick — a second after it came up. FreeRDP's own
+		 * cliprdr thread gates the call on exactly this wait. */
+		HANDLE ev = c->ctx->GetEventHandle(c->ctx);
+		if (ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0)
+		{
+			if (c->ctx->CheckEventHandle(c->ctx) != CHANNEL_RC_OK)
+				return -1;
+		}
+	}
 	if (wayrdp_wlclip_dispatch(c->wl) < 0)
 		return -1;
 	return 0;
