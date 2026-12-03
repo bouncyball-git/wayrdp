@@ -12,11 +12,10 @@ It is built on **libfreerdp**'s server API (`freerdp_peer` + the
 `*_server_context` channels), modelled on FreeRDP's `server/shadow`, and adds
 the one subsystem upstream lacks: a **Wayland (portal + PipeWire) capture**.
 
-> Status: **v0.1 — functionally complete.** Live desktop streams to mstsc,
+> Status: **v1.0 — functionally complete.** Live desktop streams to mstsc,
 > FreeRDP (`xfreerdp3`/`sdl-freerdp3`) and the Microsoft RDP mobile clients,
 > with keyboard + absolute pointer input, PAM auth, and a single-owner session
 > model. Built clean under ASan/UBSan with the config/compositor parsers fuzzed.
-> Design rationale and the phase-by-phase build plan: [docs/PLAN.md](docs/PLAN.md).
 
 ## Features
 
@@ -156,5 +155,5 @@ sequence), `--auth-test` (exercise the ownership state machine),
 
 ## License
 
-Apache-2.0 (chosen for compatibility with libfreerdp, which is Apache-2.0). A
-`LICENSE` file still needs to be added to the repo.
+GPL-3.0-or-later — see [LICENSE](LICENSE). libfreerdp (Apache-2.0), PipeWire
+(MIT) and FFmpeg (LGPL/GPL) are compatible with it.
